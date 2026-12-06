@@ -34,7 +34,7 @@
 .hv-danger:hover{border-color:var(--color-bad)}
 
 /* State of a device or a service: a dot and a word. */
-.hv-status{display:inline-flex;align-items:center;gap:6px;font:var(--weight-medium) var(--text-xs)/1.2 var(--font-mono);white-space:nowrap;color:var(--color-text-dim)}
+.hv-status{display:inline-flex;align-items:center;gap:6px;font:var(--weight-medium) var(--text-xs)/1.2 var(--font-mono);color:var(--color-text-dim)}
 .hv-status i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
 .hv-status.ok{color:var(--color-good)}.hv-status.warn{color:var(--color-warn)}.hv-status.bad{color:var(--color-bad)}.hv-status.dim{color:var(--color-text-faint)}
 .hv-badges{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}

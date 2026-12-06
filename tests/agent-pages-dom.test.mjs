@@ -39,7 +39,7 @@ function home(agents,now=NOW){
  return buildHome({site:SITE,thermo:quiet,now,agentNow:now,hubVersion:'1.6.0',agents}).devices;
 }
 
-test('a tile\'s agent line: reporting, no news with since when, not heard from yet; nothing without a key; markup stays text',()=>{
+test('a tile\'s agent line: reporting, last report date when quiet, not heard from yet; nothing without a key; markup stays text',()=>{
  const at=iso(10*60_000);
  const devices=home({
   mini:{lastReportAt:iso(30_000),agentVersion:`1.6.0+${MARKUP}`,parts:{heartbeat:{receivedAt:iso(30_000),interval:60}}},
@@ -48,15 +48,15 @@ test('a tile\'s agent line: reporting, no news with since when, not heard from y
  const by=id=>devices.find(m=>m.id===id);
  assert.equal(agentLine(by('nas')),null,'a device without a key has no line');assert.equal(agentSection(by('nas')),null);
  const fresh=agentLine(by('mini'));
- assert.equal(clean(fresh.textContent),'Agentreporting');assert.equal(all(fresh,'ui-pill')[0].getAttribute('class'),'ui-pill good');
+ assert.equal(clean(fresh.textContent),`Home Hub Agent 1.6.0+${MARKUP}reporting`);assert.equal(byTag(fresh,'img').length,0);assert.equal(all(fresh,'ui-pill')[0].getAttribute('class'),'ui-pill good');
  const quietLine=agentLine(by('studio'));
  assert.equal(by('studio').agent.freshness,'no-news');assert.equal(by('mini').agent.agentVersion,`1.6.0+${MARKUP}`);assert.equal(by('mini').agent.behind,null,'not a version: not behind either');
  const text=clean(quietLine.textContent);
- assert.match(text,/^Agentno news10 minutes agoolder versiondifferent watch list$/);
+ assert.match(text,/^Home Hub Agent 1[.]5[.]0last reported .+older than hubdifferent watch list$/);
  assert.doesNotMatch(text,/off|offline|down/i,'a quiet agent is never off');
  assert.equal(all(quietLine,'ui-pill')[0].getAttribute('class'),'ui-pill warn');
  assert.match(quietLine.getAttribute('title'),/^Last heard from /);
- assert.equal(clean(agentLine(by('mini_server')).textContent),'Agentnot heard from yet');
+ assert.equal(clean(agentLine(by('mini_server')).textContent),'Home Hub Agentnot heard from yet');
  // An unknown freshness is read as never: the page claims nothing the server did not say.
  assert.deepEqual(agentState({freshness:'online'}),agentState({freshness:'never'}));
  // The device page: the agent's version as text, never as an element.
@@ -70,7 +70,7 @@ test('a tile\'s agent line: reporting, no news with since when, not heard from y
  assert.match(clean(agentSection(by('mini')).textContent),/The same as in the hub\.|The agent did not send one\./);
  // Czech is the source.
  i18n.setLang('cs');
- try{assert.match(agentLine(by('studio')).textContent,/žádné zprávy/);assert.match(agentLine(by('mini_server')).textContent,/zatím se neozval/);}
+ try{assert.match(agentLine(by('studio')).textContent,/naposledy hlásil/);assert.match(agentLine(by('mini_server')).textContent,/zatím se neozval/);}
  finally{i18n.setLang('en');}
 });
 
@@ -80,14 +80,14 @@ test('with agent.reports turned off, the line and the section say the hub refuse
  const by=id=>devices.find(m=>m.id===id);
  for(const id of ['studio','mini']){
   const line=agentLine(by(id),{refused:true}),text=clean(line.textContent);
-  assert.match(text,/^Agentreports refused by the hub/,id);assert.doesNotMatch(text,/no news|reporting/,`${id}: neither quiet nor reporting is claimed`);
+  assert.match(text,/^Home Hub Agent 1[.]6[.]0reports refused by the hub/,id);assert.doesNotMatch(text,/no news|reporting/,`${id}: neither quiet nor reporting is claimed`);
   assert.doesNotMatch(text,/\boff\b|offline|down/i);assert.equal(all(line,'ui-pill')[0].getAttribute('class'),'ui-pill warn');
   const page=clean(agentSection(by(id),{refused:true}).textContent);
   assert.match(page,/The hub is not taking agent reports: the Push agents integration is disabled/);
   assert.doesNotMatch(page,/gone quiet|may not be running/,'not the no-news text');
  }
- assert.match(clean(agentLine(by('studio'),{refused:true}).textContent),/10 minutes ago$/,'when it was last heard');
- assert.equal(clean(agentLine(by('studio')).textContent).startsWith('Agentno news'),true,'on: no news as before');
+ assert.match(clean(agentLine(by('studio'),{refused:true}).textContent),/last reported .+$/,'when it was last heard');
+ assert.match(clean(agentLine(by('studio')).textContent),/last reported /);
 });
 
 test('the overview draws the agent line on each tile and the section on the device page, and refreshes them in place',async()=>{

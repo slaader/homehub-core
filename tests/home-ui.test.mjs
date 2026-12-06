@@ -19,7 +19,8 @@ const {dictionary}=await import('../public/i18n.js');
 
 test('a device\'s state: readings decide for telemetry devices, a failed read is never "off"',()=>{
  const mac=telemetry=>({kind:'thermo',online:'offline',telemetry});
- assert.deepEqual([statusOf(mac({state:'ok',lastSampleAt:new Date().toISOString()})).tone,statusOf(mac({state:'ok'})).text],['ok','online']);
+ assert.deepEqual([statusOf(mac({state:'ok',lastSampleAt:new Date().toISOString()})).tone,statusOf(mac({state:'ok'})).text],['ok','connected via Thermo']);
+ assert.equal(statusOf(mac({state:'ok',provider:'node-exporter'})).text,'connected via Linux (Node Exporter)');
  const stale=statusOf(mac({state:'stale',lastSampleAt:'2026-11-10T10:00:00Z',reason:'down'}));assert.equal(stale.tone,'warn');assert.match(stale.text,/^stale · last data /);assert.match(stale.title,/does not mean the device is off/);
  assert.deepEqual(['down','no-data','waiting'].map(reason=>statusOf(mac({state:'unreachable',reason})).text),Array(3).fill('telemetry not responding'));
  assert.equal(statusOf(mac({state:'unreachable',reason:'no-login'})).text,'telemetry not connected');

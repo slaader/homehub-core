@@ -39,7 +39,8 @@ export function statusOf(m){
  const tel=m.telemetry||{};
  const notOff=t('Neúspěšné čtení neznamená, že je zařízení vypnuté.');
  if(m.kind==='thermo'){
-  if(tel.state==='ok'||(!tel.state&&m.online==='online'))return {tone:'ok',text:'online',title:tel.lastSampleAt?t('Poslední měření {when}',{when:clock(tel.lastSampleAt)}):''};
+  if(tel.state==='ok'||(!tel.state&&m.online==='online'))return {tone:'ok',text:t('připojeno přes {name}',{name:agentOf(null,m)}),
+   title:tel.lastSampleAt?t('Poslední měření {when}',{when:clock(tel.lastSampleAt)}):''};
   if(tel.state==='stale')return {tone:'warn',text:t('stará data · {when}',{when:clock(tel.lastSampleAt)}),title:notOff};
   if(tel.reason==='no-login')return {tone:'warn',text:t('telemetrie nepřipojena'),title:t('Home Hub nemá přihlášení k telemetrii tohoto zařízení.')};
   if(tel.reason==='denied')return {tone:'warn',text:t('přihlášení odmítnuto'),title:viaWindows(m)?t(tel.hint||'SSH přihlášení odmítnuto.'):feedOf(m)&&tel.hint?t(tel.hint):t('Telemetrie odmítla přihlášení Home Hubu.')};

@@ -835,7 +835,10 @@ export default {
  "z konfigurace webu · upraveno":"from the site configuration · changed",
  "Zařízení z konfigurace webu upravuje jen účet se zápisem, přihlášený heslem.":"A device from the site configuration is edited only by an account with write access, signed in with a password.",
  // The push agent on a tile and a device page (public/home-agent.js)
+ "připojeno přes {name}":"connected via {name}",
  "hlásí se":"reporting",
+ "naposledy hlásil {when}":"last reported {when}",
+ "starší než hub":"older than hub",
  "žádné zprávy":"no news",
  "zatím se neozval":"not heard from yet",
  "Agent na zařízení posílá zprávy.":"The agent on the device is sending reports.",
@@ -844,7 +847,6 @@ export default {
  "Hub hlášení agentů nepřijímá: integrace Push agenti je v Administrace → Integrace zakázaná. Agent je možná dál posílá, hub je odmítá a nic neukládá.":"The hub is not taking agent reports: the Push agents integration is disabled in Administration → Integrations. The agent may still be sending them; the hub refuses them and stores nothing.",
  "Klíč je vydaný, ale agent zatím nic neposlal. Nainstaluj ho na zařízení instalátorem s tímhle klíčem.":"The key is issued, but the agent has sent nothing yet. Install it on the device with the installer and this key.",
  "Naposledy se ozval {when}":"Last heard from {when}",
- "starší verze":"older version",
  "jiný seznam sledování":"different watch list",
  "Push agent":"Push agent",
  "Co zařízení samo posílá hubu. Stav agenta neříká, jestli zařízení běží.":"What the device itself sends to the hub. The agent's state does not say whether the device is running.",

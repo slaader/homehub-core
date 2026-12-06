@@ -28,14 +28,16 @@ const SAYS={fresh:'Agent na zařízení posílá zprávy.',
  never:'Klíč je vydaný, ale agent zatím nic neposlal. Nainstaluj ho na zařízení instalátorem s tímhle klíčem.',
  refused:'Hub hlášení agentů nepřijímá: integrace Push agenti je v Administrace → Integrace zakázaná. Agent je možná dál posílá, hub je odmítá a nic neukládá.'};
 
-// The tile's line: "Agent · reporting", or since when there is no news, and what needs a re-install.
+// The tile names the reporting service, its version and when a quiet agent last checked in.
 export function agentLine(m,{refused=false}={}){
  const a=m?.agent;if(!a||typeof a!=='object')return null;
  const [label,tone]=agentState(a,{refused});
+ const lastReport=valid(a.lastReportAt)?new Intl.DateTimeFormat(locale(),{day:'numeric',month:'short',timeZone:timeZone()}).format(new Date(a.lastReportAt)):'';
+ const status=!refused&&a.freshness==='no-news'&&lastReport?t('naposledy hlásil {when}',{when:lastReport}):t(label);
  return el('p',{class:'hv-agent',title:a.lastReportAt?t('Naposledy se ozval {when}',{when:when(a.lastReportAt)}):null},
-  el('span',{class:'hv-k'},t('Agent')),statusPill(t(label),tone),
-  (refused||a.freshness==='no-news')&&a.lastReportAt?el('span',{class:'hv-agent-when'},since(a.lastReportAt)):null,
-  a.behind===true?el('span',{class:'hv-agent-flag'},t('starší verze')):null,
+  el('span',{class:'hv-k'},['Home Hub Agent',a.agentVersion].filter(Boolean).join(' ')),statusPill(status,tone),
+  refused&&lastReport?el('span',{class:'hv-agent-when'},t('naposledy hlásil {when}',{when:lastReport})):null,
+  a.behind===true?el('span',{class:'hv-agent-flag'},t('starší než hub')):null,
   a.specsDiffer===true?el('span',{class:'hv-agent-flag'},t('jiný seznam sledování')):null);
 }
 

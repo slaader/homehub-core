@@ -49,7 +49,8 @@ test('the export leaves out the overlay, state and deployment files',()=>{
  assert.ok(files.length>100);
  for(const f of files)assert.ok(!EXCLUDED_DIRS.some(d=>f===d||f.startsWith(d+'/')),f);
  assert.ok(!files.includes('README.md')&&!files.includes('edition.json'),'the export writes its own README and edition marker');
- for(const must of ['server/index.mjs','server/plugins.mjs','public/app.js','config/site.example.json','docs/plugins.md','AGENTS.md','package.json','tests/leak.test.mjs'])assert.ok(files.includes(must),must);
+ assert.ok(!files.includes('AGENTS.md'),'agent instructions live outside the project repository');
+ for(const must of ['server/index.mjs','server/plugins.mjs','public/app.js','config/site.example.json','docs/plugins.md','package.json','tests/leak.test.mjs'])assert.ok(files.includes(must),must);
 });
 
 test('no household details in the files a public export includes',()=>{
