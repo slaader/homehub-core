@@ -46,7 +46,7 @@ const securityDoc=()=>buildSecurity({site:SITE,now:NOW,collectedFrom:'studio',pr
  studio:{text:[rec('HOST','studio','Darwin','alice','1',iso(HOUR)),rec('NET','10.0.0.151'),rec('LISTEN','on'),rec('SSHD','passwordauthentication','yes'),
   rec('USER','alice','501','/Users/alice','/bin/zsh','1'),rec('SUDO','alice','rule','(ALL) NOPASSWD: ALL'),rec('CFG','alice','nas','10.0.0.74','22','admin','~/.ssh/id_ed25519|','','yes'),
   rec('KEY','/Users/alice/.ssh/id_ed25519','600','alice',String(Math.floor((NOW-20*86400e3)/1000)),'OPENSSH','yes',`256 ${KEY_A} laptop (ED25519)`),
-  rec('KEY','/Users/alice/.ssh/id_rsa','644','alice','1262304000','OPENSSH','no',`1024 ${KEY_R} ancient (RSA)`),
+  rec('KEY','/Users/alice/.ssh/id_rsa','644','alice',String(Math.floor((NOW-16*365.25*86400e3)/1000)),'OPENSSH','no',`1024 ${KEY_R} ancient (RSA)`),
   rec('KEY','/Users/alice/certs/privkey.pem','600','alice','1793480361','','no','256 SHA256:dddd no comment (ECDSA)'),rec('END','ok')].join('\n')},
  nas:{error:'Permission denied (publickey).'}},
  extraDevices:[{id:'router',sshOpen:false,note:'SSH je na routeru vypnuté (port 22 zavřený).'}]});
@@ -143,9 +143,10 @@ test('SSH keys: states, the key matrix with type, age and where each key is auth
  assert.match(text,/Key collection is configured but has not run yet/);assert.match(text,/The configuration has 4 devices with an ssh alias\./);
  const doc=securityDoc();
  text=clean(await mount(()=>securityView(),{'/api/security':{status:200,body:{...doc,collector:securitySetup(SITE,{collectedAt:doc.collectedAt,now:NOW})}}}));
- for(const s of [/SSH keys/,/Snapshot from studio:/,/fresh/,/Key matrix/,/id_ed25519/,/id_rsa/,/ED25519 256/,/RSA 1024/,/weak type/,/old/,/20 d/,/16\.\d y/,/passphrase-protected/,/no passphrase/,/Weak and old keys/,/1 weak type · 0 to replace/,
+ for(const s of [/SSH keys/,/Snapshot from studio:/,/fresh/,/Key matrix/,/id_ed25519/,/id_rsa/,/ED25519 256/,/RSA 1024/,/weak type/,/old/,/20 d/,/passphrase-protected/,/no passphrase/,/Weak and old keys/,/1 weak type · 0 to replace/,
   /id_rsa \(ancient\): weak key type \(RSA 1024\)/,/the file is readable by others \(644\)/,/Mac Studio: SSH accepts passwords too/,/Router: SSH is off on the router \(port 22 closed\)\./])assert.match(text,s);
  const rows=all('.col-matrix')[0].children[1].children,weak=rows.find(r=>/id_rsa/.test(r.textContent)),fine=rows.find(r=>/id_ed25519/.test(r.textContent));
+ assert.equal(clean(weak.children[2].textContent),'16.0 y old');
  assert.equal(weak.getAttribute('class'),'bad');assert.equal(fine.getAttribute('class'),'');
  const tabs=all('.col-chip');assert.deepEqual(tabs.map(b=>b.textContent),['Key matrix','Key inventory','Accounts on devices','Other keys']);
  assert.equal(tabs[0].getAttribute('aria-selected'),'true');

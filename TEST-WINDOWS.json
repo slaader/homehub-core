@@ -11,8 +11,8 @@
       "budget_seconds": 600,
       "budget_approval": "Owner approved up to ten minutes per full-suite run for the wiki inventory release.",
       "last_run": {
-        "duration_seconds": 142.93,
-        "finished_at": "2026-12-06T22:18:00.645Z",
+        "duration_seconds": 133.626,
+        "finished_at": "2026-12-18T18:28:33.008Z",
         "result": "passed"
       }
     },
@@ -25,8 +25,8 @@
       "budget_seconds": 120,
       "budget_approval": null,
       "last_run": {
-        "duration_seconds": 0.09,
-        "finished_at": "2026-11-22T16:52:25.022Z",
+        "duration_seconds": 0.081,
+        "finished_at": "2026-12-18T18:28:47.720Z",
         "result": "passed"
       }
     },
@@ -153,6 +153,20 @@
       "last_run": {
         "duration_seconds": 5.229,
         "finished_at": "2026-11-22T17:46:02.729Z",
+        "result": "passed"
+      }
+    },
+    "ssh-key-inventory": {
+      "category": "focused",
+      "scope": "Collector views, including SSH key age, type and inventory status.",
+      "commands": [
+        "npm test -- tests/collectors-dom.test.mjs"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 0.342,
+        "finished_at": "2026-12-18T18:26:19.353Z",
         "result": "passed"
       }
     }
