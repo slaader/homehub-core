@@ -12,7 +12,8 @@ const bus=new EventTarget();
 globalThis.addEventListener??=bus.addEventListener.bind(bus);
 globalThis.dispatchEvent??=bus.dispatchEvent.bind(bus);
 const {dropAt,orderAfterDrop,keyTarget,tileDrag,MOUSE_SLOP,TOUCH_SLOP,HOLD_MS}=await import('../public/home-drag.js');
-const {runtimesSection,workPanel}=await import('../public/home-telemetry.js');
+const {runtimesSection,workPanel,sustainedPanel}=await import('../public/home-telemetry.js');
+const {setLang,getLang}=await import('../public/i18n.js');
 
 const rect=(id,left,top)=>({id,left,top,right:left+200,bottom:top+300});
 
@@ -238,6 +239,50 @@ test('what the GPU does: the models at work with their kind and runtime, said pl
  assert.deepEqual(texts(omlx,'hv-work-chip'),['generating ×2 · 1 queued'],'a runtime says how many, not since when');assert.equal(omlx.getAttribute('class'),'hv-runtime gen');
  assert.deepEqual(byTag(omlx,'li').map(n=>[n.getAttribute('class'),n.textContent]),[['on gen','Qwen3.8-27B-8bitgenerating ×2, the longest for 3 min · 1 queued · 27.5 GB']],'no unload countdown while it works');
  assert.deepEqual([texts(mflux,'hv-status')[0],texts(mflux,'hv-k')[0],texts(mflux,'hv-work-chip').length],['nothing running','no job is running',0]);
+});
+
+// Just below the charts: the processes that held memory and the CPU over the last minute. Always an element (hidden when
+// empty), so a refresh replaces it in place; the CPU column only with a process that qualified; nothing old is shown.
+test('sustained processes below the charts: memory and CPU top three, CPU only when someone qualifies, hidden when stale or missing',()=>{
+ installDom();
+ const meta={agent:'Thermo',staleAfterSeconds:180},observedAt=new Date().toISOString();
+ const sustainedProcesses={observedAt,windowSeconds:62,
+  memory:[{pid:401,name:'Safari',memoryBytes:9_663_676_416},{pid:400,name:'Xcode',memoryBytes:2_576_980_378},{pid:402,name:'mds',memoryBytes:314_572_800},{pid:403,name:'fourth',memoryBytes:1}],
+  cpu:[{pid:500,name:'swift-frontend',percent:181.3},{pid:501,name:'kernel_task',percent:30}]};
+ const device={memoryTotalBytes:68_719_476_736,sustainedProcesses};
+ const node=sustainedPanel(device,meta);
+ assert.equal(node.getAttribute('class'),'hv-sustained');assert.equal(node.hasAttribute('hidden'),false);
+ assert.equal(node.getAttribute('aria-label'),'Processes over the last minute');
+ const cols=byTag(node,'div');
+ assert.deepEqual(cols.map(c=>c.getAttribute('class')),['hv-sustained-col key-mem','hv-sustained-col key-cpu']);
+ assert.deepEqual(cols.map(c=>byTag(c,'h3')[0].textContent),['Memory · largest processes','CPU · sustained load']);
+ const rows=c=>byTag(c,'li').map(li=>[byTag(li,'b')[0].textContent,texts(li,'hv-sustained-val')[0],byTag(li,'small')[0]?.textContent??null,li.getAttribute('title')]);
+ assert.deepEqual(rows(cols[0]),[['Safari','9 GB','14 % of RAM','pid 401'],['Xcode','2.4 GB','3.8 % of RAM','pid 400'],['mds','300 MB','0.5 % of RAM','pid 402']],'three at most');
+ assert.deepEqual(rows(cols[1]),[['swift-frontend','181 %','≈ 1.8 cores','pid 500'],['kernel_task','30 %','≈ 0.3 cores','pid 501']]);
+ const bars=c=>byTag(c,'li').map(li=>byTag(byTag(li,'span').find(x=>x.getAttribute('class')==='hv-sustained-bar'),'i')[0].style.width);
+ assert.deepEqual(bars(cols[0]),['14.1%','3.8%','2%'],'memory bars are a share of the device\'s RAM, never thinner than a hairline');
+ assert.deepEqual(bars(cols[1]),['100%','16.5%'],'CPU bars against the busiest (at least one core)');
+ assert.match(texts(node,'hv-sustained-note')[0],/^Thermo · last 62 s · .*Memory shows the lowest reading.*25% of one core/);
+ // No sustained load means no CPU column or CPU note.
+ const calm=sustainedPanel({...device,sustainedProcesses:{...sustainedProcesses,cpu:[]}},meta);
+ assert.deepEqual(byTag(calm,'div').map(c=>c.getAttribute('class')),['hv-sustained-col key-mem']);
+ assert.doesNotMatch(texts(calm,'hv-sustained-note')[0],/CPU/);
+ // Without the device's total memory the bars compare the processes with each other.
+ assert.deepEqual(bars(byTag(sustainedPanel({sustainedProcesses},meta),'div')[0]),['100%','26.7%','3.3%']);
+ assert.equal(byTag(sustainedPanel({sustainedProcesses},meta),'small').length,2,'no share of RAM without its total; the CPU cores stay');
+ // Missing, empty or stale: the element is there, hidden and empty.
+ const old=new Date(Date.now()-91_000).toISOString();
+ for(const [why,m] of [['missing',{}],['null',{sustainedProcesses:null}],['empty',{sustainedProcesses:{observedAt,windowSeconds:60,memory:[],cpu:[]}}],
+  ['stale',{sustainedProcesses:{...sustainedProcesses,observedAt:old}}],['no time',{sustainedProcesses:{...sustainedProcesses,observedAt:null}}]]){
+  const hidden=sustainedPanel(m,meta);assert.equal(hidden.getAttribute('class'),'hv-sustained',why);assert.equal(hidden.hasAttribute('hidden'),true,why);assert.equal(hidden.children.length,0,why);}
+ // Czech, the source language: decimal commas and the core count.
+ const before=getLang();setLang('cs');
+ try{const cs=sustainedPanel(device,meta);
+  assert.deepEqual(byTag(cs,'h3').map(h=>h.textContent),['Paměť · největší procesy','CPU · trvalá zátěž']);
+  assert.deepEqual(byTag(byTag(cs,'div')[0],'small').map(x=>x.textContent),['14 % RAM','3,8 % RAM','0,5 % RAM']);
+  assert.deepEqual(byTag(byTag(cs,'div')[1],'small').map(x=>x.textContent),['≈ 1,8 jádra','≈ 0,3 jádra']);
+  assert.match(texts(cs,'hv-sustained-note')[0],/^Thermo · posledních 62 s/);}
+ finally{setLang(before);}
 });
 
 test('the page promises no runtimes from the telemetry agent, and draws the section only for a provider',async()=>{

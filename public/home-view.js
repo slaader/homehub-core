@@ -15,7 +15,7 @@ import {t,tp,locale,say} from './i18n.js';
 import {openAddDevice,openEditDevice,openSiteEdit,openSiteTelemetry,removeDevice} from './home-add-device.js';
 import {timeZone} from './site.js';
 import {emptyState,pageHeader,toast,icon} from './ui.js';
-import {statusPill,hasReadings,tileNotice,telemetryNotice,runtimesSection,nativePanel,familyOf,FEED_NAMES} from './home-telemetry.js';
+import {statusPill,hasReadings,tileNotice,telemetryNotice,runtimesSection,nativePanel,sustainedPanel,familyOf,FEED_NAMES} from './home-telemetry.js';
 import {agentLine,agentSection} from './home-agent.js';
 // Adding, editing and removing devices needs write access (the server checks it again). A device of the site
 // configuration is edited (its display metadata, over the site's values) only after a password sign-in: canEditSite.
@@ -386,7 +386,8 @@ function renderChild(slot,device,{repaint:again,focus}={}){
    const legend=def.extra?el('div',{class:'hv-chart-legend'},el('span',{class:`key-${def.key}`},el('i',{'aria-hidden':'true'}),t(def.title).split(' ·')[0]),el('span',{class:'key-gpu'},el('i',{'aria-hidden':'true'}),t(def.extra.name))):null;
    return {def,value,sub,node,card:el('article',{class:`hv-card key-${def.key}`},el('h3',{},el('i',{'aria-hidden':'true'}),t(def.title)),value,sub,legend,node)};});
   childCards=cards;
-  telemetry.push(el('div',{class:'hv-chartbar'},bar,source),el('div',{class:'hv-charts'},cards.map(c=>c.card)),volumes(device),nativePanel(device),services(device));
+  // Just below the charts: the processes that held memory and the CPU over the last minute (hidden while none is known).
+  telemetry.push(el('div',{class:'hv-chartbar'},bar,source),el('div',{class:'hv-charts'},cards.map(c=>c.card)),sustainedPanel(device,meta),volumes(device),nativePanel(device),services(device));
   const gen=++viewGen;
   loadHistory(device.id,state.range).then(h=>{if(gen!==viewGen)return;
    source.textContent=historyCaption(h);return renderCharts(cards,h,state.range,{...device.quad,telemetryProvider:familyOf(device)==='windows'?'windows':device.telemetry?.provider});})
@@ -421,6 +422,7 @@ function refreshChild(slot,device,again){
  const agent=slot.querySelector('.hv-agent-sec'),agentNow=agentSection(device,{admin:canAdmin,refused:agentRefused()});if(agent&&agentNow)agent.replaceWith(agentNow);
  const native=slot.querySelector('.hv-native'),updatedNative=nativePanel(device);
  if(native&&updatedNative)native.replaceWith(updatedNative);
+ slot.querySelector('.hv-sustained')?.replaceWith(sustainedPanel(device,cache?.telemetry));
  if(childCards){const gen=viewGen,cards=childCards,range=state.range;
   loadHistory(device.id,range,true).then(h=>{if(gen!==viewGen)return;const caption=slot.querySelector('.hv-source');if(caption)caption.textContent=historyCaption(h);return renderCharts(cards,h,range,{...device.quad,telemetryProvider:familyOf(device)==='windows'?'windows':device.telemetry?.provider},{keep:true});}).catch(()=>{});}
  // Services/models change while the page is open: rebuild the stack from the latest data

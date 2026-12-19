@@ -169,6 +169,34 @@
         "finished_at": "2026-12-18T18:26:19.353Z",
         "result": "passed"
       }
+    },
+    "hub-focused": {
+      "category": "feature",
+      "scope": "Thermo live process lists, client, API, translations and device page",
+      "commands": [
+        "npm test -- tests/thermo.test.mjs tests/home-device-api.test.mjs tests/home-overview-dom.test.mjs tests/i18n.test.mjs tests/agent-home.test.mjs"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 6.435,
+        "finished_at": "2026-12-19T19:39:06.260786Z",
+        "result": "passed"
+      }
+    },
+    "hub-preview": {
+      "category": "ui-smoke",
+      "scope": "Device charts with memory and sustained CPU, desktop and phone, isolated Chrome preview",
+      "commands": [
+        "Local fixture server and headless Chrome at 1440 and 390 px"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 1.643,
+        "finished_at": "2026-12-19T19:39:07.138663Z",
+        "result": "passed"
+      }
     }
   }
 }

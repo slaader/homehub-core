@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {readStore} from './support/sealed.mjs';
 import {createHomeDevices,parseRuntime,deviceHash,secretIn,PICTURES,DEVICE_LIMITS} from '../server/home-devices.mjs';
-import {buildHome as build,telemetryFor,runtimesFor,sparkFor,deviceList,homeHistoryQuery,gpuProcessesFor,TELEMETRY_ADAPTERS,SPARK_WINDOW_SECONDS,SPARK_STEP_SECONDS} from '../server/home-data.mjs';
+import {buildHome as build,telemetryFor,runtimesFor,sparkFor,deviceList,homeHistoryQuery,gpuProcessesFor,sustainedProcessesFor,TELEMETRY_ADAPTERS,SPARK_WINDOW_SECONDS,SPARK_STEP_SECONDS} from '../server/home-data.mjs';
 import {TELEMETRY_REPO_URL,TELEMETRY_STALE_SECONDS} from '../server/thermo-client.mjs';
 import {legacyScopes,SCOPES} from '../server/scopes.mjs';
 import {EMPTY_SITE} from '../server/site-config.mjs';
@@ -208,6 +208,28 @@ test('what runs now: activity is kept only when reported and fresh; the device p
  assert.deepEqual(gpuProcessesFor(thermo,'studio',raw),{observedAt:'2026-11-12T00:30:00.000Z',gpu:64,attributedPercent:61,rows:[
   {pid:6640,name:'Python',percent:52.3,runtime:'oMLX'},{pid:99605,name:'python3.11',percent:6,runtime:'mflux',model:'seedvr2-3b'},{pid:5772,name:'WindowServer',percent:2.7}]},'a stale runtime names nothing');
  assert.equal(gpuProcessesFor(thermo,'mini',raw),null);assert.equal(gpuProcessesFor({},'studio',raw),null,'an agent without processes: none');
+});
+
+// The processes that held memory and the CPU over the last minute (Thermo's snapshot, validated by the poller):
+// the device page gets them with the snapshot's time and window, bounded again; any other agent or nothing fresh is null.
+test('sustained processes: per Thermo device with its time and window, bounded again, null without a fresh report',async()=>{
+ const at=Date.parse('2026-12-19T10:00:00Z');
+ const held={at,windowSeconds:62,memory:[{pid:401,name:'Safari\u0007',memoryBytes:9_100_000_000},{pid:400,name:'',memoryBytes:2_400_000_000},{pid:0,name:'bad',memoryBytes:1},{pid:402,name:'mds',memoryBytes:300_000_000},{pid:403,name:'fourth',memoryBytes:200}],
+  cpu:[{pid:500,name:'swift-frontend',percent:181.3},{pid:501,name:'x',percent:'42'}]};
+ const thermo={sustainedProcesses:()=>({studio:held})};
+ assert.deepEqual(sustainedProcessesFor(thermo,'studio'),{observedAt:'2026-12-19T10:00:00.000Z',windowSeconds:62,
+  memory:[{pid:401,name:'Safari',memoryBytes:9_100_000_000},{pid:400,name:'pid 400',memoryBytes:2_400_000_000},{pid:402,name:'mds',memoryBytes:300_000_000}],
+  cpu:[{pid:500,name:'swift-frontend',percent:181.3}]});
+ assert.equal(sustainedProcessesFor(thermo,'mini'),null,'nothing reported for that device');
+ assert.equal(sustainedProcessesFor({},'studio'),null,'an agent without the block');assert.equal(sustainedProcessesFor(thermo,null),null);
+ for(const bad of [{...held,at:Number.NaN},{...held,windowSeconds:'62'},{...held,windowSeconds:30},{...held,memory:null},{...held,cpu:'x'},null,'held'])
+  assert.equal(sustainedProcessesFor({sustainedProcesses:()=>({studio:bad})},'studio'),null);
+ // On the overview: only a device whose telemetry is Thermo, through the shared telemetry sources (a Windows feed has none).
+ const {telemetrySources}=await import('../server/core/home.mjs');
+ const sources=telemetrySources({thermo:{sustainedProcesses:()=>({studio:held,pc:held})},windows:{status:()=>({})},windowsIds:['pc']});
+ assert.deepEqual(Object.keys(sources.sustainedProcesses()),['studio'],'a device another provider owns is never given Thermo\'s figures');
+ const home=build({site:SITE,thermo:{...quiet,sustainedProcesses:()=>({studio:held})},now:at+1000});
+ assert.deepEqual(home.devices.map(m=>[m.id,m.sustainedProcesses?.memory.length??null]),home.devices.map(m=>[m.id,m.id==='studio'?3:null]));
 });
 
 // The small chart on a tile: one series over the live window, in clock-aligned steps; a step without a

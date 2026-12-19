@@ -242,6 +242,42 @@ export function runtimesSection(m,meta,{open=[]}={}){
   source?el('p',{class:`hv-source${old?' warn':''}`},source):null);
 }
 
+// The processes that held memory and loaded the CPU over the last minute, just below a device's charts
+// (m.sustainedProcesses, the telemetry agent's 30-second snapshot; server/home-data.mjs → sustainedProcessesFor):
+// the three largest by the smallest physical footprint each had in the window (what it kept the whole time, not a
+// moment's peak), and the busiest processes whose CPU time stayed at a quarter of a core or more in every ~5 s
+// interval, by their average (100 % = one core). A short spike is not here on purpose. The CPU column appears only
+// when a process qualifies; nothing fresh, nothing shown. Always returns the element (hidden when empty), so a page
+// refresh can replace it in place.
+const SUSTAINED_STALE_SECONDS=90;
+const number=(v,digits=1,min=0)=>new Intl.NumberFormat(locale(),{minimumFractionDigits:min,maximumFractionDigits:digits}).format(v);
+const footprint=b=>b>=1073741824?`${number(b/1073741824,b>=10737418240?0:1)} GB`:b>=1048576?`${number(b/1048576,0)} MB`:`${number(b/1024,0)} kB`;
+function sustainedColumn(key,title,rows,value,share,sub){
+ return el('div',{class:`hv-sustained-col key-${key}`},el('h3',{},el('i',{'aria-hidden':'true'}),title),
+  el('ol',{},rows.map(r=>{const bar=el('i',{'aria-hidden':'true'});bar.style.width=`${Math.round(Math.max(2,Math.min(100,share(r)))*10)/10}%`;const note=sub?.(r);
+   return el('li',{title:`pid ${r.pid}`},el('b',{},r.name),el('span',{class:'hv-sustained-val'},value(r)),note?el('small',{},note):null,el('span',{class:'hv-sustained-bar'},bar));})));
+}
+export function sustainedPanel(m,meta){
+ const s=m?.sustainedProcesses,at=Date.parse(s?.observedAt||'');
+ const fresh=s&&Number.isFinite(at)&&Date.now()-at<=SUSTAINED_STALE_SECONDS*1000;
+ const memory=fresh&&Array.isArray(s.memory)?s.memory.filter(r=>Number.isFinite(r?.memoryBytes)&&r.memoryBytes>0).slice(0,3):[];
+ const cpu=fresh&&Array.isArray(s.cpu)?s.cpu.filter(r=>Number.isFinite(r?.percent)&&r.percent>=25).slice(0,3):[];
+ if(!memory.length&&!cpu.length)return el('section',{class:'hv-sustained',hidden:''});
+ const total=Number.isFinite(m.memoryTotalBytes)&&m.memoryTotalBytes>0?m.memoryTotalBytes:null,topMem=Math.max(...memory.map(r=>r.memoryBytes),1);
+ const topCpu=Math.max(100,...cpu.map(r=>r.percent));
+ const vars={agent:meta?.agent||'Thermo',s:s.windowSeconds,when:clock(s.observedAt)};
+ return el('section',{class:'hv-sustained','aria-label':t('Procesy za poslední minutu')},
+  memory.length?sustainedColumn('mem',t('Paměť · největší procesy'),memory,r=>footprint(r.memoryBytes),r=>r.memoryBytes/(total||topMem)*100,
+   total?r=>t('{pct} % RAM',{pct:number(r.memoryBytes/total*100,r.memoryBytes/total>=0.1?0:1)}):null):null,
+  cpu.length?sustainedColumn('cpu',t('CPU · trvalá zátěž'),cpu,r=>`${number(r.percent,r.percent>=10?0:1)} %`,r=>r.percent/topCpu*100,
+   r=>t('≈ {n} jádra',{n:number(r.percent/100,1,1)})):null,
+  el('p',{class:'hv-work-note hv-sustained-note'},[
+   t('{agent} · posledních {s} s · {when}',vars),
+   memory.length?t('Paměť ukazuje nejnižší naměřenou hodnotu.'):null,
+   cpu.length?t('Průměr CPU se zobrazí od 25 % jednoho jádra v každém intervalu.'):null
+  ].filter(Boolean).join(' · ')));
+}
+
 // What only Windows telemetry reports, on the device page: the system, per-core load, disk and network
 // rates and each GPU, averaged over the last poll interval (native.span). Sensors are said to be missing,
 // never shown as 0. m.native = /api/home → devices[].native.

@@ -4,7 +4,7 @@
 // the grid layout below is the static contract agents extend via runtime_publish later.
 import {deviceKind,inLan,DEVICE_ROLES} from './site-config.mjs';
 import {deviceFields,deviceHash,runtimeHash,pictureUrl,defaultPicture,siteBindable,siteDefaults,siteOverrideHash,PICTURES,PLATFORMS,DEVICE_LIMITS,RUNTIME_LAYERS} from './home-devices.mjs';
-import {TELEMETRY_AGENT_NAME,TELEMETRY_REPO_URL,TELEMETRY_STALE_SECONDS} from './thermo-client.mjs';
+import {TELEMETRY_AGENT_NAME,TELEMETRY_REPO_URL,TELEMETRY_STALE_SECONDS,sustainedProcessesFrom} from './thermo-client.mjs';
 import {WINDOWS_PROVIDER,WINDOWS_ADAPTER_NAME,WINDOWS_MIN_INTERVAL_MS} from './windows-telemetry.mjs';
 import {WINRM_PROVIDER,WINRM_NAME,WINRM_PORT} from './winrm-telemetry.mjs';
 import {NODE_EXPORTER_PROVIDER,NODE_EXPORTER_NAME,NODE_EXPORTER_PORT,LINUX_SSH_PROVIDER,LINUX_SSH_NAME} from './linux-telemetry.mjs';
@@ -262,6 +262,15 @@ export function gpuProcessesFor(thermo,thermoId,raw){
  return {observedAt:Number.isFinite(g.at)?new Date(g.at).toISOString():null,gpu:number(g.gpu,100000),attributedPercent:number(g.attributedPercent,100000),
   rows:g.rows.slice(0,5).map(p=>({pid:p.pid,name:text(p.name,80),percent:number(p.percent,100000),...(owners.get(p.pid)||{})}))};
 }
+// Use the same allowlist at the API boundary for any telemetry provider.
+export function sustainedProcessesFor(thermo,thermoId){
+ const source=thermoId?thermo?.sustainedProcesses?.()?.[thermoId]:null;
+ if(!Number.isFinite(source?.at)||!Number.isFinite(new Date(source.at).getTime()))return null;
+ const summary=sustainedProcessesFrom({sustainedProcesses:source},source.at);
+ if(!summary)return null;
+ const {at,...usage}=summary;
+ return {observedAt:new Date(at).toISOString(),...usage};
+}
 // What the GPU of a device works on, from what its runtimes say (models-data → workOf): requests and jobs
 // running or waiting per model, a request through a gateway counted once. null without runtimes.
 export function workFor(entry,device){
@@ -463,6 +472,8 @@ export function buildHome({site,snapshots:computeLatest={},thermo,router=null,pr
    work:reported?workFor(raw,def):null,
    // The busiest processes on its GPU (the telemetry agent's), named by the runtime or job they belong to.
    gpuProcesses:def.thermo?gpuProcessesFor(thermo,def.thermo,raw):null,
+   // The processes that held memory and the CPU over the last minute (the same agent's snapshot).
+   sustainedProcesses:def.thermo?sustainedProcessesFor(thermo,def.thermo):null,
    // A device that reports LLM runtimes works on its GPU; anywhere else the CPU says more.
    spark:def.thermo?sparkFor(thermo,def.thermo,nowSec,reported?.runtimes.length?'gpu':'cpu'):null,
    stack:mergeStack(def.id,[...services,...runtimeServices(reported).filter(r=>!services.some(s=>s.id===r.id))],publishedStack||collected?.stack||layouts[def.id]||null)};

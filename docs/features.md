@@ -130,6 +130,12 @@ installs or changes anything there.
   older than 3 minutes) or fine. Tiles and device pages show which, with the install steps. A failed read is
   never shown as "off".
 - Without it, nothing breaks: tiles show the facts from your configuration.
+- **Processes over the last minute.** Just below a Thermo device's charts, its page lists the three processes
+  that held the most memory and, only when there are any, the three that kept the CPU busy. Memory is the smallest
+  physical footprint each process had over the last 60–70 seconds, so a brief peak does not count. CPU is the
+  average over the same window (100 % = one core), for processes that used at least a quarter of a core in every
+  ~5 s interval of it. Thermo lists only processes it can read. The list is live only: it comes from Thermo's
+  30-second snapshot, is hidden when the newest one is older than 90 seconds, and is never stored.
 - **Windows needs no agent.** In **Add device** (or **Edit device**) choose the system Windows and Telemetry →
   Windows (SSH): enter host, SSH port and the Windows user, let the hub create its own key, run the one PowerShell
   step it shows on Windows, confirm the host-key fingerprint, test and save. The hub may run on Linux, macOS or

@@ -151,6 +151,19 @@
 .hv-chart-legend span{display:inline-flex;align-items:center;gap:6px}
 .hv-chart{height:180px;margin-top:var(--space-2)}
 .hv-chart.empty{display:grid;place-items:center;font:var(--text-xs) var(--font-mono);color:var(--color-text-faint)}
+.hv-sustained{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);padding:var(--space-3) var(--space-4);background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-l)}
+.hv-sustained[hidden]{display:none}
+.hv-sustained-col{flex:1 1 280px;display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+.hv-sustained-col h3{display:flex;align-items:center;gap:var(--space-2);margin:0;font:var(--weight-medium) var(--text-xs)/1.2 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--color-text-dim)}
+.hv-sustained-col h3 i{flex:none;width:10px;height:10px;border-radius:3px;background:var(--key,var(--color-accent))}
+.hv-sustained-col ol{display:flex;flex-direction:column;gap:var(--space-2);margin:0;padding:0;list-style:none}
+.hv-sustained-col li{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name val" "sub sub" "bar bar";column-gap:var(--space-3);align-items:baseline}
+.hv-sustained-col b{grid-area:name;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--weight-medium) var(--text-s)/1.3 var(--font-mono)}
+.hv-sustained-val{grid-area:val;font:var(--weight-bold) var(--text-s)/1.2 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--color-text)}
+.hv-sustained-col small{grid-area:sub;font:var(--text-xs)/1.3 var(--font-mono);color:var(--color-text-faint)}
+.hv-sustained-bar{grid-area:bar;display:block;height:4px;margin-top:3px;border-radius:2px;background:var(--color-border);overflow:hidden}
+.hv-sustained-bar i{display:block;height:100%;border-radius:inherit;background:var(--key,var(--color-accent))}
+.hv-sustained-note{flex-basis:100%}
 .hv-volumes,.hv-services{display:flex;flex-direction:column;gap:var(--space-2);max-width:720px}
 .hv-volume>div:first-child{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--space-1) var(--space-3);margin-bottom:var(--space-1);font-size:var(--text-s)}
 .hv-volume b{font-weight:var(--weight-medium)}

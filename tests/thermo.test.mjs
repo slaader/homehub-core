@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
 import {generateKeyPairSync, X509Certificate} from 'node:crypto';
-import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {encodeFrame, createThermoSession, createThermoPoller, gpuProcessesFrom, GPU_SNAPSHOT_CADENCE_MS} from '../server/thermo-client.mjs';
+import {encodeFrame, createThermoSession, createThermoPoller, gpuProcessesFrom, sustainedProcessesFrom, GPU_SNAPSHOT_CADENCE_MS} from '../server/thermo-client.mjs';
 
 // Minimal self-signed cert via openssl would need a binary; node can only do keys.
 // We instead reuse node's internal test trick: tls server with a fixed fixture cert.
@@ -43,7 +43,8 @@ function startMockServer(overrides={}){
    if(msg.type==='login'){state.logins++;state.cadence=msg.cadenceMS;assert.equal(msg.username,'homehub');assert.ok(msg.password.length>=12);assert.ok(msg.label);
     send({type:'token',token:'tok-'+state.logins,hostID:'HOST-1',name:'mock'});
     // A slow subscription gets its snapshot: the processes on the GPU among much else.
-    if(msg.cadenceMS===30000&&overrides.snapshot)send({type:'snapshot',snapshot:overrides.snapshot});return;}
+    // An array is several snapshots in a row, as if a minute had passed between them.
+    if(msg.cadenceMS===30000&&overrides.snapshot)for(const snapshot of [overrides.snapshot].flat())send({type:'snapshot',snapshot});return;}
    if(msg.type==='hello'){state.hello++;assert.equal(msg.token,'tok-1');
     send({type:'ready',major:1,nonce:msg.nonce,serverContinuous:1});return;}
    if(msg.type==='samples'){state.cursors.push(msg.after||null);
@@ -279,4 +280,50 @@ test('GPU processes: the session asks for the 30 s snapshot and keeps the busies
  const off=createThermoSession({config:{id:'q',host:'127.0.0.1',port:quiet.port,username:'homehub',label:'home-hub',password:'test-password-1234',pin:PIN,gpuProcesses:false},onSnapshot:()=>assert.fail('no snapshot asked for')});
  await off.samples({max:600});assert.equal(quiet.state.cadence,0);off.close();
  await new Promise(r=>server.close(r));await new Promise(r=>quiet.server.close(r));
+});
+
+// The processes that held memory and the CPU over the last minute (the same 30 s snapshot → sustainedProcesses):
+// a block that is not exactly the agreed shape says nothing, a bad row is left out, three at most, largest first.
+const SUSTAINED={windowSeconds:62,
+ memory:[{pid:400,name:'Xcode',memoryBytes:2_400_000_000},{pid:401,name:'Safari\u0007',memoryBytes:9_100_000_000},{pid:402,name:'mds',memoryBytes:300_000_000},
+  {pid:403,name:'tiny',memoryBytes:10},{pid:-1,name:'bad pid',memoryBytes:5e9},{pid:404,name:'fraction',memoryBytes:1.5},{pid:405,name:'negative',memoryBytes:-4},
+  {pid:406,name:'too big',memoryBytes:2**53},{pid:401,name:'Safari again',memoryBytes:1},null,'row',[1]],
+ cpu:[{pid:500,name:'swift-frontend',percent:181.27},{pid:501,name:'',percent:42},{pid:502,name:'spiky',percent:24.9},{pid:503,name:'nan',percent:Number.NaN},
+  {pid:504,name:'string',percent:'90'},{pid:505,name:'huge',percent:20000},{pid:506,name:'kernel_task',percent:30}]};
+test('sustained processes: validated, three largest by footprint and busiest by CPU, a malformed block says nothing',()=>{
+ assert.deepEqual(sustainedProcessesFrom({sustainedProcesses:SUSTAINED},5000),{at:5000,windowSeconds:62,
+  memory:[{pid:401,name:'Safari',memoryBytes:9_100_000_000},{pid:400,name:'Xcode',memoryBytes:2_400_000_000},{pid:402,name:'mds',memoryBytes:300_000_000}],
+  cpu:[{pid:500,name:'swift-frontend',percent:181.3},{pid:501,name:'pid 501',percent:42},{pid:506,name:'kernel_task',percent:30}]},
+  'largest first, each pid once, no control characters, a nameless process by its pid, below a quarter core or out of range left out');
+ assert.deepEqual(sustainedProcessesFrom({sustainedProcesses:{windowSeconds:60,memory:[{pid:1,name:'a',memoryBytes:1024}],cpu:[]}},1),{at:1,windowSeconds:60,memory:[{pid:1,name:'a',memoryBytes:1024}],cpu:[]},'no CPU row: an empty list');
+ for(const [why,block] of [['missing',undefined],['null',null],['an array',[SUSTAINED]],['a window too short',{...SUSTAINED,windowSeconds:59}],['a window too long',{...SUSTAINED,windowSeconds:71}],
+  ['a fractional window',{...SUSTAINED,windowSeconds:62.5}],['a string window',{...SUSTAINED,windowSeconds:'62'}],['no memory list',{...SUSTAINED,memory:undefined}],['cpu not a list',{...SUSTAINED,cpu:{}}]])
+  assert.equal(sustainedProcessesFrom({sustainedProcesses:block}),null,why);
+ assert.equal(sustainedProcessesFrom(null),null);assert.equal(sustainedProcessesFrom('snapshot'),null);
+ const many={windowSeconds:65,memory:Array.from({length:200},(_,i)=>({pid:i+1,name:`p${i}`,memoryBytes:(i+1)*1024})),cpu:[]};
+ assert.deepEqual(sustainedProcessesFrom({sustainedProcesses:many}).memory.map(r=>r.pid),[64,63,62],'a long list is cut before it is sorted');
+});
+test('sustained processes on the poller: live from the newest snapshot, gone when stale, when a snapshot lacks them, or when paused',async()=>{
+ let clock=Date.now();
+ const withBlock={gpu:10,gpuConsumers:[],sustainedProcesses:SUSTAINED};
+ const run=async(snapshot,check)=>{
+  const {server,port}=await startMockServer({snapshot});
+  const dir=await mkdtemp(path.join(tmpdir(),'thermo-sustained-'));const hostsFile=path.join(dir,'hosts.json');
+  await writeFile(hostsFile,JSON.stringify({hosts:[{id:'mock',host:'127.0.0.1',port,username:'homehub',password:'test-password-1234',label:'home-hub',pin:PIN}]}));
+  const poller=createThermoPoller({hostsFile,stateDirectory:dir,now:()=>clock});
+  try{await poller.start();for(let i=0;i<100&&!Object.keys(poller.gpuProcesses()).length;i++)await new Promise(r=>setTimeout(r,10));await check(poller);}
+  finally{poller.stop();await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});}
+ };
+ await run(withBlock,async poller=>{
+  assert.deepEqual(poller.sustainedProcesses().mock.memory.map(r=>r.pid),[401,400,402]);
+  assert.equal(poller.sustainedProcesses().mock.windowSeconds,62);
+  clock+=90_000;assert.ok(poller.sustainedProcesses().mock,'90 s old is still now');
+  clock+=1;assert.deepEqual(poller.sustainedProcesses(),{},'older than 90 s: not shown');
+  clock-=90_001;await poller.pause();assert.deepEqual(poller.sustainedProcesses(),{},'paused: forgotten');
+ });
+ await run([withBlock,{gpu:12,gpuConsumers:[]}],async poller=>{
+  for(let i=0;i<50&&poller.sustainedProcesses().mock;i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(poller.sustainedProcesses(),{},'a newer snapshot without the block takes the old one back');
+  assert.ok(poller.gpuProcesses().mock,'the GPU processes stay');
+ });
 });

@@ -6,6 +6,14 @@ Home Hub core, newest first. One section per release; the section is the text of
 number promises is in `AGENTS.md` → Versioning. The top section is the release being prepared, `## Unreleased`
 until the release gives it its number: a change to the public surface adds its line there in the same commit.
 
+## 1.9.0
+
+### Added
+
+- A Thermo device's page lists, below its charts, the three processes holding the most memory over the last minute
+  and, only when some sustain it, the three keeping the CPU busy. `GET /api/home` reports them as
+  `devices[].sustainedProcesses` while Thermo's snapshot is fresh; nothing is stored.
+
 ## 1.8.3
 
 ### Fixed

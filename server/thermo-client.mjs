@@ -1,7 +1,8 @@
 // Home Hub → Thermo consumer (build 96 pull API). One persistent session per Mac: login with an
 // account (username/password/label) once, keep the issued token, then page samples/minutes/disks over
 // framed JSON on TLS. The session asks for Thermo's slow snapshot (cadenceMS 30000: one every 30 s) only
-// for the processes on the GPU (gpuConsumers, averaged over the last 5 s). Never the live cadence (250):
+// for the processes on the GPU (gpuConsumers, averaged over the last 5 s) and those that held memory and the CPU
+// over the last minute (sustainedProcesses). Never the live cadence (250):
 // that one turns on Thermo's scheduler trace. config.gpuProcesses === false keeps a session pull-only (0).
 import tls from 'node:tls';
 import {readFile, writeFile, mkdir, rename, readdir} from 'node:fs/promises';
@@ -26,6 +27,30 @@ export function gpuProcessesFrom(snapshot,at=Date.now()){
   .map(r=>({pid:r.owner.pid,name:String(r.name??'').replace(/[\u0000-\u001f\u007f]/g,'').slice(0,80)||`pid ${r.owner.pid}`,percent:pct(r.percent)}))
   .sort((a,b)=>b.percent-a.percent).slice(0,GPU_PROCESSES_LIMIT);
  return {at,gpu:pct(snapshot.gpu),attributedPercent:pct(snapshot.gpuAttributedPercent),rows};
+}
+// The processes that hold memory and load the CPU for a while (Thermo's snapshot → sustainedProcesses, the same
+// 30-second snapshot): over the last windowSeconds (60–70 s), the three largest by their smallest physical
+// footprint in that window, and the three busiest by their average CPU time (100 = one core), where Thermo lists
+// a process only when it used at least a quarter of a core in every ~5 s interval of the window. Only processes
+// Thermo could read. Anything that does not have this shape is dropped: a malformed block says nothing at all,
+// a malformed row is left out. Older than GPU_PROCESSES_STALE_MS is not "now" (the poller filters it).
+export const SUSTAINED_PROCESSES_LIMIT=3,SUSTAINED_WINDOW_MIN_SECONDS=60,SUSTAINED_WINDOW_MAX_SECONDS=70,SUSTAINED_CPU_MIN_PERCENT=25;
+// Upper bounds that no real Mac reaches: 64 TiB of memory, 10 000 % CPU (a hundred cores).
+const MAX_FOOTPRINT_BYTES=2**46,MAX_CPU_PERCENT=10000;
+const processName=(v,pid)=>(typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80):'')||`pid ${pid}`;
+const validPid=v=>Number.isSafeInteger(v)&&v>0;
+const plainRow=r=>r!==null&&typeof r==='object'&&!Array.isArray(r);
+// Busiest first, each pid once (its first row), at most three.
+const topRows=(rows,key)=>{const seen=new Set();return rows.sort((a,b)=>b[key]-a[key]).filter(r=>!seen.has(r.pid)&&seen.add(r.pid)).slice(0,SUSTAINED_PROCESSES_LIMIT);};
+export function sustainedProcessesFrom(snapshot,at=Date.now()){
+ const s=snapshot&&typeof snapshot==='object'?snapshot.sustainedProcesses:null;
+ if(!plainRow(s)||!Number.isSafeInteger(s.windowSeconds)||s.windowSeconds<SUSTAINED_WINDOW_MIN_SECONDS||s.windowSeconds>SUSTAINED_WINDOW_MAX_SECONDS
+  ||!Array.isArray(s.memory)||!Array.isArray(s.cpu))return null;
+ const memory=topRows(s.memory.slice(0,64).filter(r=>plainRow(r)&&validPid(r.pid)&&Number.isSafeInteger(r.memoryBytes)&&r.memoryBytes>0&&r.memoryBytes<=MAX_FOOTPRINT_BYTES)
+  .map(r=>({pid:r.pid,name:processName(r.name,r.pid),memoryBytes:r.memoryBytes})),'memoryBytes');
+ const cpu=topRows(s.cpu.slice(0,64).filter(r=>plainRow(r)&&validPid(r.pid)&&typeof r.percent==='number'&&Number.isFinite(r.percent)&&r.percent>=SUSTAINED_CPU_MIN_PERCENT&&r.percent<=MAX_CPU_PERCENT)
+  .map(r=>({pid:r.pid,name:processName(r.name,r.pid),percent:Math.round(r.percent*10)/10})),'percent');
+ return {at,windowSeconds:s.windowSeconds,memory,cpu};
 }
 
 const MAX_FRAME=1_048_576;
@@ -197,7 +222,7 @@ export function createThermoSession({config,onMinute,onDisk,onSnapshot,onState=(
 // from memory + those files until Postgres rollups take over.
 // extraHosts: async () => more host configs (devices added on the Home page); addHost/removeHost change them live.
 export function createThermoPoller({hostsFile,extraHosts=async()=>[],stateDirectory,intervalMs=15000,now=Date.now,log=()=>{}}){
- const sessions=new Map(),status=new Map(),minutes=new Map(),disks=new Map(),latest=new Map(),gpu=new Map();
+ const sessions=new Map(),status=new Map(),minutes=new Map(),disks=new Map(),latest=new Map(),gpu=new Map(),sustained=new Map();
  const seconds=new Map();  // host → [{t,cpu,gpu,cpuTemp,gpuTemp,memUsed,memTotal,power}] ~35 min
  const cursors=new Map();let timer=null;
  const minuteKey=host=>`minutes-${host}`;
@@ -320,17 +345,19 @@ export function createThermoPoller({hostsFile,extraHosts=async()=>[],stateDirect
   if(paused)return;paused=true;clearInterval(timer);timer=null;
   await polling?.catch(()=>{});
   for(const s of sessions.values())s.close();
-  sessions.clear();status.clear();latest.clear();seconds.clear();disks.clear();gpu.clear();
+  sessions.clear();status.clear();latest.clear();seconds.clear();disks.clear();gpu.clear();sustained.clear();
  }
  // On again: the same as a start, without reading the files again (hosts are read afresh).
  async function resume(){if(!paused)return;paused=false;if(started)await run();}
  function open(config){
   sessions.set(config.id,createThermoSession({config,onMinute:(id,row)=>{rememberMinutes(id,[row]);void persistMinutes(id,[row]);},onDisk:(id,reply)=>disks.set(id,{...reply,fetchedAt:now()}),
-   onSnapshot:(id,snapshot)=>{const value=gpuProcessesFrom(snapshot,now());if(value)gpu.set(id,value);},onState:(id,state)=>status.set(id,{state,checkedAt:new Date(now()).toISOString()})}));
+   onSnapshot:(id,snapshot)=>{const value=gpuProcessesFrom(snapshot,now());if(value)gpu.set(id,value);
+    // A snapshot without the block (an older Thermo, a bad one) takes the last one back: never an old figure as now.
+    const held=sustainedProcessesFrom(snapshot,now());if(held)sustained.set(id,held);else sustained.delete(id);},onState:(id,state)=>status.set(id,{state,checkedAt:new Date(now()).toISOString()})}));
  }
  // A device added or removed on the Home page: start or end its session without restarting the hub.
- function addHost(config){if(sessions.has(config.id))sessions.get(config.id).close();open(config);if(timer)void poll().catch(()=>{});}
- function removeHost(id){sessions.get(id)?.close();sessions.delete(id);status.delete(id);latest.delete(id);seconds.delete(id);disks.delete(id);gpu.delete(id);}
+ function addHost(config){if(sessions.has(config.id))sessions.get(config.id).close();sustained.delete(config.id);open(config);if(timer)void poll().catch(()=>{});}
+ function removeHost(id){sessions.get(id)?.close();sessions.delete(id);status.delete(id);latest.delete(id);seconds.delete(id);disks.delete(id);gpu.delete(id);sustained.delete(id);}
  return {start,stop:()=>{clearInterval(timer);for(const s of sessions.values())s.close();},poll,refresh,setIntervalMs,addHost,removeHost,pause,resume,paused:()=>paused,
   // Host ids the poller has a login for (the hosts file plus devices connected on the overview).
   hosts:()=>[...sessions.keys()],
@@ -340,6 +367,8 @@ export function createThermoPoller({hostsFile,extraHosts=async()=>[],stateDirect
   disks:()=>Object.fromEntries(disks),
   // The busiest GPU processes per host from the newest snapshot that is still fresh.
   gpuProcesses:()=>Object.fromEntries([...gpu].filter(([,v])=>now()-v.at<=GPU_PROCESSES_STALE_MS)),
+  // The processes that held memory and the CPU over the last minute, from the newest snapshot that is still fresh.
+  sustainedProcesses:()=>Object.fromEntries([...sustained].filter(([,v])=>now()-v.at<=GPU_PROCESSES_STALE_MS)),
   minutes:host=>minutes.get(host)||[],
   // 1-second readings we drained ourselves; window since unix seconds.
   seconds:(host,sinceUnix)=>{const ring=seconds.get(host)||[];return sinceUnix?ring.filter(r=>r.t>=sinceUnix):[...ring];},
