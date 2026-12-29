@@ -25,6 +25,16 @@ function confirmPage(page,project,id){
 function draftKey(me,page){
  return 'wiki-draft:'+JSON.stringify([me.authKind,me.id??me.username,page.project,page.id]);
 }
+// A draft kept under an id the wiki had before it was renamed belongs to the same page.
+function adoptDraft(me,page,formerIds=[]){
+ const key=draftKey(me,page);
+ for(const id of formerIds){
+  const old=draftKey(me,{project:id,id:page.id}),draft=savedDraft(old);
+  if(!draft)continue;
+  if(!savedDraft(key))storeDraft(key,draft);
+  storeDraft(old,null);
+ }
+}
 function savedDraft(key){
  if(drafts.has(key))return drafts.get(key);
  try{
@@ -247,7 +257,7 @@ export function wikiPage({me,sub:routeSpace,onWikiTree}){
    const projectName=info?.name??meta.name??project;
    const tickets=new Map((linkedProjectId?(tracker?.tickets??[]):[]).map(ticket=>[ticket.id,ticket]));
    const sidebarHidden=Boolean(info&&info.settings?.wiki===false);
-   onWikiTree?.(project,meta,projectName,{sidebarHidden});
+   onWikiTree?.(project,meta,projectName,{sidebarHidden,...(routeSpace===project?{}:{opened:routeSpace})});
    if(!meta.enabled){
     if(!info)throw Object.assign(new Error(t('Stránka nebo wiki neexistuje.')),{status:404});
     root.replaceChildren(emptyState({icon:'box',title:t('Wiki projektu zatím není založena.'),
@@ -256,6 +266,7 @@ export function wikiPage({me,sub:routeSpace,onWikiTree}){
    }
    const page=await wikiApi(wikiApiPath(project,selected||meta.home));
    if(!live)return;
+   adoptDraft(me,page,meta.formerIds);
    const globalReferences=linkedProjectId?Boolean(info)&&info.settings?.globalReferences!==false:true;
    show(meta,page,{projectName,tickets,linkedProjectId,standalone:!linkedProjectId,globalReferences},writable&&(wantsEdit||Boolean(savedDraft(draftKey(me,page)))));
   }catch(error){if(live)fail(error);}

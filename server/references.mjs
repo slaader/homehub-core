@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {deviceList} from './home-data.mjs';
 import {exactKeys,wikiInlineGroups} from '../public/wiki-doc.js';
+import {createFormerNames} from './former-names.mjs';
 import {referenceHref,referenceKey,referenceKinds,validLabel,validReference} from '../public/reference-format.js';
 
 export const REFERENCE_SCHEMA=1;
@@ -122,6 +123,8 @@ export function planReferencePromotion(data,project){
 // inside SQLite BEGIN IMMEDIATE so concurrent promotions, deletions and shares observe one atomic snapshot.
 export function createMentionGuard({db,tickets=null,wiki=null,machines=async()=>[],lookup=null}={}){
  const refsLookup=lookup??createReferenceLookup(db);
+ // A mention may be written with a name its target had before a rename.
+ const names=db?createFormerNames(db):null,currentRef=({kind,id})=>({kind,id:names?names.reference(kind,id):id});
  const wikiTargetSync=wiki?.wikiTargetSync??(db?createDbWikiTargetLookup(db):null);
  const epicProjectFallback=db?createDbEpicProjectLookup(db):null;
  function describeSync(ref,project,devices){
@@ -151,8 +154,9 @@ export function createMentionGuard({db,tickets=null,wiki=null,machines=async()=>
   if(!refs.length)return ()=>{};
   const devices=refs.some(r=>r.kind==='machine')?new Set((await machines()).map(d=>d.id)):null;
   return (project,previous=[])=>{
-   const saved=new Set(previous.map(referenceKey));
-   for(const ref of refs){
+   const saved=new Set(previous.map(ref=>referenceKey(currentRef(ref))));
+   for(const written of refs){
+    const ref=currentRef(written);
     if(saved.has(referenceKey(ref)))continue; // A previously valid mention may retain its fallback after deletion.
     if(!referenceVisible(describeSync(ref,project,devices),project))fail('unavailable-reference');
    }
@@ -173,6 +177,9 @@ export function createReferences(hub){
   FROM docs WHERE kind='references' AND coll IN ('local','global')`);
  const sharedQuery=hub.db.db.prepare("SELECT id FROM docs WHERE kind='references' AND coll='notes' AND json_extract(doc,'$.shared')=1");
  const lookup=createReferenceLookup(hub.db);
+ const names=createFormerNames(hub.db);
+ // Inputs may name a source, or the project it belongs to, as it was called before a rename.
+ const current=input=>typeof input?.id==='string'?{...names.current(input,{project:'project'}),id:names.reference(input.kind,input.id)}:names.current(input,{project:'project'});
  const nativeTarget=hub.db.db.prepare('SELECT 1 FROM docs WHERE kind=? AND coll=? AND id=?');
  const targetRows={project:['tickets','projects'],ticket:['tickets','tickets'],epic:['tickets','epics'],wiki:['wiki','summaries']};
  const stillExists=(kind,id)=>!Object.hasOwn(targetRows,kind)||Boolean(nativeTarget.get(...targetRows[kind],id));
@@ -230,6 +237,7 @@ export function createReferences(hub){
   return {entries:[...cached.entries,...await machines()],isolated:cached.isolated};
  }
  async function search(input={},suggest=false){
+  input=current(input);
   if(!exactKeys(input,['kind','project','scope','q','limit','offset'])||input.kind!==undefined&&!referenceKinds.includes(input.kind)||
     input.scope!==undefined&&!['local','global'].includes(input.scope)||input.project!==undefined&&!validReference('project',input.project)||
     input.q!==undefined&&(typeof input.q!=='string'||input.q.length>200))fail('invalid');
@@ -252,8 +260,17 @@ export function createReferences(hub){
  async function resolve(input){
   if(!exactKeys(input,['refs'])||!Array.isArray(input.refs)||input.refs.length>100||
     !input.refs.every(r=>exactKeys(r,['id','kind'])&&validReference(r.kind,r.id)))fail('invalid');
-  const wanted=new Set(input.refs.map(referenceKey));
-  return {items:(await catalog()).entries.filter(r=>wanted.has(referenceKey(r))).map(projection)};
+  // requested: the former ids a record was asked for by, so a caller finds the answer to what it asked.
+  const wanted=new Map();
+  for(const {kind,id} of input.refs){
+   const key=referenceKey({kind,id:names.reference(kind,id)});
+   if(!wanted.has(key))wanted.set(key,new Set());
+   if(key!==referenceKey({kind,id}))wanted.get(key).add(id);
+  }
+  return {items:(await catalog()).entries.filter(r=>wanted.has(referenceKey(r))).map(r=>{
+   const requested=[...wanted.get(referenceKey(r))];
+   return {...projection(r),...(requested.length?{requested}:{})};
+  })};
  }
  async function usages(kind,id,offset,limit){
   const [pages,spaceRows,ticketHits,epicHits]=await Promise.all([
@@ -287,12 +304,14 @@ export function createReferences(hub){
   return {record:source,note:await store.get('notes',referenceKey(source))};
  }
  async function get(input){
+  input=current(input);
   if(!exactKeys(input,['kind','id','offset','limit']))fail('invalid');
   const offset=number(input.offset,0,0,1000000),limit=number(input.limit,50,1,100);
   const {kind,id}=input,{record,note}=await target(kind,id);
   return {record,note,...await usages(kind,id,offset,limit)};
  }
  async function save(input,by,local){
+  input=current(input);
   if(!exactKeys(input,['kind','id','rev','label','description',...(local?['project']:[])])||!owned(input.kind)||
     (local&&(input.kind!=='custom'||!validReference('project',input.project)))||!validLabel(input.label))fail('invalid');
   const scope=local?'local':'global',project=local?input.project:null;
@@ -314,6 +333,7 @@ export function createReferences(hub){
   });
  }
  function promote(input,by){
+  input=current(input);
   if(!exactKeys(input,['kind','id','project','rev'])||!validReference('project',input.project)||input.kind!=='custom'||!validReference(input.kind,input.id))fail('invalid');
   return store.change({local:[input.project+'/'+input.id],global:null},data=>{
    const record=data.local[0];if(!record)fail(data.global.some(r=>r.id===input.id)?'conflict':'not-found');
@@ -324,6 +344,7 @@ export function createReferences(hub){
   });
  }
  function remove(input,local){
+  input=current(input);
   if(!exactKeys(input,['id','kind','rev',...(local?['project']:[])])||!owned(input.kind)||!validReference(input.kind,input.id)||local&&!validReference('project',input.project))fail('invalid');
   const coll=local?'local':'global';
   return store.change({[coll]:[local?input.project+'/'+input.id:input.id]},data=>{
@@ -331,6 +352,7 @@ export function createReferences(hub){
   });
  }
  async function annotate(input,by,share=false){
+  input=current(input);
   await target(input?.kind,input?.id);
   if(!exactKeys(input,['kind','id','rev',...(share?[]:['description'])])||owned(input.kind)||
     share&&!['ticket','epic','wiki'].includes(input.kind))fail('invalid');
@@ -358,6 +380,16 @@ export function createReferences(hub){
   select(projectId){
    if(!validReference('project',projectId))fail('invalid');
    return {local:projectId+'/',global:null,notes:null};
+  },
+  // Local records and the notes on native sources under the new names of a rename (moved: server/former-names.mjs).
+  readdress(_data,{id:project},moved,rewrite){
+   const localReferences=project.from===project.to?0:rewrite('local',{prefix:project.from+'/'},r=>{r.project=project.to;return rowKey('local',r);});
+   rewrite('notes',{containing:moved.traces},note=>{
+    const id=moved.reference(note.kind,note.id);
+    if(id===note.id)return null;
+    note.id=id;return rowKey('notes',note);
+   });
+   return {localReferences};
   },
   planPromotion(data,project){
    return planReferencePromotion(data,project);

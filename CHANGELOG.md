@@ -6,6 +6,23 @@ Home Hub core, newest first. One section per release; the section is the text of
 number promises is in `AGENTS.md` → Versioning. The top section is the release being prepared, `## Unreleased`
 until the release gives it its number: a change to the public surface adds its line there in the same commit.
 
+## Unreleased
+
+### Added
+
+- A project's id, ticket key and linked wiki id can change, alone or together: Project settings → General,
+  `POST /api/tickets/projects/rename` and MCP `project_rename` (`tickets:write`, with `rev`; `dryRun: true` lists what
+  would change and what blocks it). Tickets, epics, releases, wiki pages and files, review sets and references keep
+  their numbers, page ids, revisions, history and comments.
+- Former names keep working in page addresses, API routes and bodies, file addresses, search, mentions and MCP
+  arguments, and stay reserved for the project. Projects list them as `formerIds` and `formerKeys`, wiki spaces as
+  `formerIds`; `POST /api/references/resolve` adds `requested` to an item asked for by a former id.
+
+### Data
+
+- Data epoch 13 advances hub.db to schema 8: a renamed project row carries `formerIds` and `formerKeys`, a renamed wiki
+  space row `formerIds`. The migration changes no existing row. A rollback to epoch 12 uses the pre-update backup.
+
 ## 1.9.0
 
 ### Added

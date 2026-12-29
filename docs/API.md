@@ -932,7 +932,7 @@ ordinary tracker write arguments have the same size limit over MCP. Epic create 
 Text-field character limits do not override the applicable byte limits.
 Send only changed fields when updating. Dates must be real calendar dates in `YYYY-MM-DD` form.
 
-- **Projects** `{id, key, name, description, type, labels, settings, projectVersion, rev}`; none exist until you create one in the UI, with `POST /api/tickets/projects` or MCP `project_save` (a new, empty tracker also takes the seeds listed in site.json → `tracker.projects`, once). Ticket ids are `<KEY>-<n>`, e.g. `APP-12`.
+- **Projects** `{id, key, name, description, type, labels, settings, projectVersion, rev}`, plus `formerIds` and `formerKeys` on a [renamed](#renaming-a-project) project; none exist until you create one in the UI, with `POST /api/tickets/projects` or MCP `project_save` (a new, empty tracker also takes the seeds listed in site.json → `tracker.projects`, once). Ticket ids are `<KEY>-<n>`, e.g. `APP-12`.
 - **Project settings** `{color, view, releases, reviews, wiki, globalReferences}`, on every project in every answer (the list, `projects_list`, a save), each field filled with its default when the project has never set it: `color` `null` or one of `slate`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `violet` (default `null`); `view` `board` or `table` (default `board`); the rest booleans, default `true`. `releases`, `reviews` and `wiki` only show or hide those parts of the project's pages: turning one off removes no record, and its routes, links and MCP tools keep working. `globalReferences: false` narrows [reference suggestions](#references) in the project to its own sources, machines and projects. See [project-settings.md](project-settings.md).
 - **Ticket** `{id, project, title, description, type: bug|feature|task, epic: <epic ID>|null, status: open|in-progress|done|cancelled, priority: low|normal|high|urgent, release: <version>|null, assignee|null, labels[], refs[], reporter, createdAt, updatedAt, closedAt|null, rev, comments[], history[]}`. `closedAt` is set on entering `done`/`cancelled` and cleared on reopening. `history` retains the latest 200 field changes (title/description only as "changed").
 - **Release** `{project, version, status: planned|released, targetDate|null, releasedAt|null, notes, rev}`. A ticket's `release` must be an existing version of the same project. The literal `none` is reserved for filtering unassigned releases/assignees and cannot be used as a version or assignee name.
@@ -947,7 +947,7 @@ Routes:
 - `POST /api/tickets/update` `{id, rev, …fields to change}` → ticket. `rev` must be the one you read; otherwise `409`.
 - `POST /api/tickets/comment` `{id, text}` → ticket. Append-only, no `rev`.
 - `POST /api/tickets/releases` `{project, version, status?, targetDate?, releasedAt?, notes?, rev?}` → release. Omit `rev` to create; pass it to change. `released` without a date stamps today.
-- `POST /api/tickets/projects` `{id, key, name, description?, type?, labels?, settings?, createWiki?}` → `201` new project; `{id, rev, name?, description?, type?, labels?, settings?}` → `200` changed project. `id` and `key` never change. `settings` is partial: the fields it names are validated and replace the project's, every other field keeps its value (`{}` changes none). An unknown field or value is `400` and writes nothing; every save, settings included, needs the current `rev` (otherwise `409`) and raises it by one. `tickets:write`, like every tracker write.
+- `POST /api/tickets/projects` `{id, key, name, description?, type?, labels?, settings?, createWiki?}` → `201` new project; `{id, rev, name?, description?, type?, labels?, settings?}` → `200` changed project. Only a [rename](#renaming-a-project) changes `id` and `key`. `settings` is partial: the fields it names are validated and replace the project's, every other field keeps its value (`{}` changes none). An unknown field or value is `400` and writes nothing; every save, settings included, needs the current `rev` (otherwise `409`) and raises it by one. `tickets:write`, like every tracker write.
 
 MCP `tickets_list` uses `query` for text search and an integer `limit` of 1–200 (default 50); HTTP uses `q` and supports `limit` of 1–5000. `release_save` accepts `releasedAt` as well as `targetDate`. MCP `ticket_search` takes `query` plus the same filters as `GET /api/tickets/search` and returns the same document.
 
@@ -961,7 +961,7 @@ Attachments (stored in `state/tickets/attachments/<sha256>`, at most 20 per tick
 - `GET /api/tickets/<ID>` lists `attachments: [{id, name, type, size, sha256, by, at}]`; the list view has `attachments: <count>`.
 - In a `description` or a comment, `![name]` points at the ticket's attachment of that name (not `![alt](url)`, which stays text). The web UI shows it as a chip that opens the file; a name the ticket has no file for stays as written, and one whose file was removed is shown struck through. The API stores and returns the text as it is: read the file itself with the id from `attachments`.
 
-MCP tools (service-account key): `projects_list`, `tickets_list`, `ticket_search`, `ticket_get`, `ticket_attachment_get` (`read`; images up to 5 MB come back as an image, text up to 256 kB as text); `ticket_create`, `ticket_update`, `ticket_comment`, `release_save`, `project_save`, `ticket_attachment_put` (`tickets:write`).
+MCP tools (service-account key): `projects_list`, `tickets_list`, `ticket_search`, `ticket_get`, `ticket_attachment_get` (`read`; images up to 5 MB come back as an image, text up to 256 kB as text); `ticket_create`, `ticket_update`, `ticket_comment`, `release_save`, `project_save`, `project_rename`, `ticket_attachment_put` (`tickets:write`).
 
 - `projects_list {}` returns `{projects:[...]}` with ids, keys, names, descriptions, types, settings and revs, without loading tickets or releases. Use it for project discovery and revision checks; use `ticket_get` directly for a known ticket id. Reuse revs returned by successful creates/updates instead of fetching the same record again.
 - `ticket_attachment_put {id, name, data}` accepts canonical padded base64 for 1–32,768 bytes. It detects the content type from the bytes and returns the full saved ticket. Identical file bytes already attached to that ticket return the existing record, even if the supplied name differs; retries also work after a name collision or when the ticket is full. New content still uses the ordinary 20-file limit. The MCP request limit remains 64 KiB; this tool never reads server-local paths or remote URLs.
@@ -978,6 +978,30 @@ Projects carry `type` (`web`, `app`, `game`, `other` or `null`), up to 10 ticket
 `settings` (above). APIs that omit settings keep the existing defaults. A create with `createWiki: true` saves the project
 and a linked Wiki with a titled home page together. A project rename also updates the linked Wiki name and any home
 title that still uses the previous default.
+
+### Renaming a project
+
+`POST /api/tickets/projects/rename` and MCP `project_rename` change the id, the ticket key and the id of the linked
+wiki space, any of them alone or together. Both take `{id, rev, newId?, newKey?, newWikiId?, dryRun?}` with
+`tickets:write`. The wiki id does not follow `newId` by itself; `newWikiId` needs a linked wiki.
+What moves and what stays is described in [projects-v2.md](projects-v2.md#changing-the-id-key-and-wiki-address).
+
+- `dryRun: true` writes nothing and answers `{id, key, wikiId, rev, dryRun: true, ready, changes, counts, blockers}`:
+  the current names (`wikiId` is `null` without a wiki) and `rev`, `changes: {id?, key?, wikiId?}` with `{from, to}`
+  each, `counts` `{epics, tickets, releases, wikiPages, wikiFiles, reviewSets, localReferences, mentions}` of the
+  records that would change (`mentions`: wiki pages in any space whose typed links would follow; `null` when nothing
+  changes), and `blockers: [{field, reason}]`. `reason` is `in-use`, `reserved` (a former name of another project or
+  wiki), `retired` (a deleted project's tickets had that key) or `not-allowed` (a word the wiki routes use). `rev` may
+  be left out here, and a call without new names only reads the current ones.
+- Without `dryRun` the answer is `{id, key, wikiId, rev, dryRun: false, changes, counts, project}` with the new names
+  and `rev`. Tickets, epics, pages and review sets keep their own `rev`, so a client holding one can still save. A
+  stale `rev` or a name from `blockers` is `409`; nothing to change, an invalid name or a wiki id without a wiki `400`.
+
+Afterwards every route, body field, filter and MCP argument that takes a project id, a wiki space id, a ticket or epic
+id, or a wiki page reference also takes the former names; answers carry the current ones. `formerIds` and `formerKeys`
+(oldest first) are on the project in every answer, `formerIds` on the wiki space in `GET /api/wiki`,
+`GET /api/wiki/<id>` and `wiki_spaces_list`. Creating a project or a space with a former name is `409`. The project
+can be renamed back to a name it had.
 
 ### Project upgrade and deletion
 
@@ -1075,7 +1099,8 @@ base32 characters and returns parents before their alphabetically ordered childr
 | `GET /api/wiki/frame/<project>/<id>/<block>` | Sandboxed static HTML block |
 | `GET /api/wiki/frame/preview/<token>` | Sandboxed static HTML preview |
 
-In page, asset and upload operations, the existing `project` parameter is the immutable Wiki space ID.
+In page, asset and upload operations, the existing `project` parameter is the Wiki space ID, or one the space had
+before a [rename](#renaming-a-project).
 A standalone space has `projectId:null`; linked spaces store their owning project's ID. Hidden spaces
 remain directly readable. Use `GET /api/wiki/<projectId>?project=1` to look up only the space linked to a
 project, then use the returned space ID for page requests. MCP `wiki_setup` returns separate `spaceId`
@@ -1726,7 +1751,7 @@ with exactly `{ok:true}`; `X-Home-Hub-Run-Id` correlates it with the local runti
 
 All readers can browse Settings → References, read model documentation and inspect incoming uses. A
 project-local reference is available for mentions in its owning project. Existing Home Hub read
-access covers all projects. A native wiki page, tracker ticket, project or machine keeps its source ID.
+access covers all projects. A native wiki page, tracker ticket, project or machine keeps its source ID; after a project rename its former IDs resolve to the new one.
 A wiki ID is the full `project/pageId`; encode it as one query parameter. Model and Custom IDs are opaque.
 
 | HTTP route | Scope | Input and result |
@@ -1734,7 +1759,7 @@ A wiki ID is the full `project/pageId`; encode it as one query parameter. Model 
 | `GET /api/references` | read | Filter by optional `kind` (machine, model, project, custom, wiki, ticket), `scope` (global, local), owning `project`, and prefix `q`. Returns `{items,total}` with offset/limit pagination (50 by default, 100 maximum). |
 | `GET /api/references/suggest` | read | Same filters, with `project` meaning the project being edited. Includes its local items and all global items; when that project's `settings.globalReferences` is `false`, only its own items (shared ones it owns included), machines and projects. Default 8, maximum 20. Matches case- and accent-insensitive prefixes of labels, words and IDs. |
 | `GET /api/references/item?kind=…&id=…` | read | Returns `{record,note,usages,usageTotal}`. Each usage has a source kind, ID, label, direct href, excerpt and update date. Ticket uses also identify the description or comment. Page with `offset` and `limit`. |
-| `POST /api/references/resolve` | read | `{refs:[{kind,id}]}`, maximum 100. Returns `{items}` with current labels and source links for known IDs. |
+| `POST /api/references/resolve` | read | `{refs:[{kind,id}]}`, maximum 100. Returns `{items}` with current labels and source links for known IDs. An item asked for by a former ID also has `requested: [<that ID>]`. |
 | `POST /api/references/local/save` | tickets:write | `{kind:"custom",project,label,description?,id?,rev?}` creates or replaces a project record. |
 | `POST /api/references/global/save` | references:write | `{kind:"custom"\|"model",label,description?,id?,rev?}` creates or replaces a Settings record. Models are documentation for readers and agents. |
 | `POST /api/references/local/delete` | tickets:write | `{project,kind,id,rev}`. Existing mentions retain their saved labels. |

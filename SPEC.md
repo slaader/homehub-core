@@ -19,7 +19,8 @@ Core features:
   Collected over SSH by read-only probes.
 - **Router** — client census from a UniFi gateway (read-only adapter).
 - **Project tracker, review, search** — projects, releases, tickets with attachments; review sets of variants
-  with decisions; full-text search over both.
+  with decisions; full-text search over both. A project's id, ticket key and wiki address can change; the old ones
+  keep working and stay reserved for it.
 - **MCP endpoint** — the same data and writes for agents, limited by the key's scopes.
 
 Everything else is a plugin (`docs/plugins.md`): a household adds its own features in a plugin source and its
@@ -59,6 +60,7 @@ are different facts; an unknown value is `null`, not a guess.
   not proof that it is connected.
 - Every write is checked twice: by role or scope at the pipeline, and by revision or hash at the store
   (a stale write is refused, never merged silently).
+- A record keeps its address: ids survive edits, moves and renames, and a name a project gave up leads to it as long as it exists.
 - The UI works at 320, 768, 1024 and 1440 px, by keyboard and on touch.
 
 ## Language

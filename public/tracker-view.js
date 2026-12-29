@@ -25,6 +25,7 @@ import {FILE_MAX,FILES_MAX,fileToken,attachmentName,savedFile,pendingFile,releas
 import {timeZone} from './site.js';
 import {t,tp,locale} from './i18n.js';
 import {pageHeader,emptyState,provenanceBadge,banner,toast} from './ui.js';
+import {correctAddress,projectKeys,projectNamed} from './project-names.js';
 import {canWriteWiki,notifyWikiNavigation,setupWikiAction,wikiApi,wikiApiPath,wikiHref} from './wiki-content.js';
 
 // Label lists are functions: t() has to run when the page is drawn, in the language active then.
@@ -393,7 +394,7 @@ async function newTicket(projects,preset,ctx={}){
  ]);
  if(epoch!==sessionEpoch)return;
  const allEpics=Array.isArray(epicsData?.epics)?epicsData.epics:[];
- const msg=status(),field=(text,...input)=>el('label',{},text,...input),keys=projects.map(p=>p.key);
+ const msg=status(),field=(text,...input)=>el('label',{},text,...input),keys=projectKeys(projects);
  const choices=ctx.lockProject?projects.filter(p=>p.id===preset):projects;
  const project=el('select',{name:'project'},options(choices.map(p=>[p.id,p.name]),preset||filters.project||projects[0]?.id));
  const release=el('select',{name:'release'});
@@ -494,9 +495,9 @@ export function backPath(tk,projects,origin=originHash){
  const epicOrigin=/^#epics\/([A-Z][A-Z0-9]{1,9}-E[1-9][0-9]{0,5})$/.exec(origin);
  if(epicOrigin)return el('a',{href:origin,class:'tk-back'},'← Epic '+epicOrigin[1]);
  if(/^#projects(\/|$)/.test(origin)){
-  const id=/^#projects\/([^/]+)/.exec(origin)?.[1]||tk.project,p=projects.find(x=>x.id===id);
+  const id=/^#projects\/([^/]+)/.exec(origin)?.[1]||tk.project,p=projectNamed(projects,id);
   return el('nav',{class:'tk-crumbs','aria-label':t('Drobečková navigace')},
-   el('a',{href:'#projects'},t('Projekty')),sep(),el('a',{href:'#projects/'+encodeURIComponent(id)},p?.name||id),sep(),el('b',{},tk.id));
+   el('a',{href:'#projects'},t('Projekty')),sep(),el('a',{href:'#projects/'+encodeURIComponent(p?.id??id)},p?.name||id),sep(),el('b',{},tk.id));
  }
  const review=/^#review\/(R-[1-9][0-9]{0,5})$/.exec(origin);
  if(review)return el('a',{href:origin,class:'tk-back'},'← Review '+review[1]);
@@ -510,6 +511,8 @@ async function ticketPage(wrap,ctx){
  // What is left to say about files that did not reach this item (from the new-item dialog, or from an upload that
  // ended after its page was left) is said here, once.
  // It waits for a page of that item that is on the screen: a view the user already left does not use it up.
+ // An id from before the project was renamed opens the same item under its current one.
+ correctAddress('#items/'+ctx.id,'#items/'+result[0].id);ctx={...ctx,id:result[0].id};
  const [tk,meta,people,reviews]=result,mine=wrap.isConnected&&prefs.notices.has(tk.id),notice=mine?{notice:prefs.notices.get(tk.id),noticeError:true}:{};if(mine)prefs.notices.delete(tk.id);
  const epicsData=await load(wrap,api('/api/tickets/epics?project='+encodeURIComponent(tk.project)).catch(()=>({epics:[]})));if(!epicsData)return;
  const epics=Array.isArray(epicsData?.epics)?epicsData.epics:[];
@@ -549,7 +552,7 @@ function inPlace(draw){
  if(Number.isFinite(y)&&typeof globalThis.scrollTo==='function'&&globalThis.scrollY!==y)globalThis.scrollTo(globalThis.scrollX||0,y);
 }
 function renderTicket(wrap,ctx,tk,keep){
- const {canWrite,meta,user}=ctx,project=meta.projects.find(p=>p.id===tk.project),msg=status(),keys=meta.projects.map(p=>p.key);
+ const {canWrite,meta,user}=ctx,project=meta.projects.find(p=>p.id===tk.project),msg=status(),keys=projectKeys(meta.projects);
  if(keep.notice){msg.textContent=keep.notice;if(keep.noticeError)msg.classList.add('error');}
  const rerender=(updated,adjust)=>redraw(wrap,updated,adjust);
  const write=async(button,request,saved)=>{
@@ -732,7 +735,7 @@ function editForm(tk,meta,save,ctx={},onCancel,{draft={},files=null,attach=null}
  // before the editor draws the text.
  const description=el('textarea',{name:'description','aria-label':t('Popis'),rows:'8',maxlength:'12000'});description.value=tk.description;
  const saved=description.value;if(typeof draft.description==='string')description.value=draft.description;
- const editor=mdEditor(description,meta.projects.map(p=>p.key),files&&{...files,label:t('Popis')});inputs.description=description;
+ const editor=mdEditor(description,projectKeys(meta.projects),files&&{...files,label:t('Popis')});inputs.description=description;
  const form=el('form',{class:'acc-card tk-form tk-edit','aria-label':t('Upravit položku {id}',{id:tk.id}),onsubmit:e=>{e.preventDefault();const f=e.currentTarget;
    const values={title:f.title.value.trim(),description:f.description.value.trim(),type:f.type.value,status:f.status.value,priority:f.priority.value,...(showRelease?{release:f.release.value||null}:{}),...(f.epic?{epic:f.epic.value||null}:{}),assignee:f.assignee.value.trim()||null,labels:[...new Set(splitList(f.labels.value).map(v=>v.toLowerCase()))],refs:[...new Set(f.refs.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean))]};
    const changed=Object.fromEntries(Object.entries(values).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(k==='epic'?(tk.epic??null):tk[k])));
@@ -786,7 +789,7 @@ function renderReleases(wrap,ctx,data,notice=''){
      el('div',{class:'sec-dim'},r.status==='released'?t('vydáno {date}',{date:dayText(r.releasedAt)}):t('cíl {date}',{date:dayText(r.targetDate)}),` · ${t('{done}/{scope} hotovo',{done:r.counts.done,scope})} · ${t('otevřené: {n}',{n:r.counts.open})} · ${t('rozpracované: {n}',{n:r.counts['in-progress']})}`)),
     canWrite?el('div',{},r.status==='planned'?el('button',{type:'button',class:'acc-btn small primary',title:r.counts.open+r.counts['in-progress']?t('Release má ještě nedokončené položky.'):'',onclick:e=>saveRelease({project:r.project,version:r.version,rev:r.rev,status:'released'},e.currentTarget)},t('Označit jako vydané'))
      :el('button',{type:'button',class:'acc-btn small',onclick:e=>saveRelease({project:r.project,version:r.version,rev:r.rev,status:'planned'},e.currentTarget)},t('Vrátit do plánu'))):null),
-   progressBar(r.counts,scope),r.notes?markdown(r.notes,{keys:data.projects.map(p=>p.key),cls:'tk-md tk-md-dim'}):null,
+   progressBar(r.counts,scope),r.notes?markdown(r.notes,{keys:projectKeys(data.projects),cls:'tk-md tk-md-dim'}):null,
    !mine.length?el('p',{class:'acc-dim'},t('Zatím bez položek.'))
    :hero?el('div',{class:'tk-split'},
      el('div',{},el('h4',{class:'tk-eyebrow'},t('Zbývá ({n})',{n:left.length})),left.length?el('ul',{class:'tk-mini'},left.map(item)):el('p',{class:'acc-dim'},t('Vše hotovo — můžeš vydat. 🚀'))),
@@ -901,7 +904,7 @@ function epicCounts(epic,tickets){
 async function newEpic(project,meta,ctx,onCreated){
  const epoch=sessionEpoch;
  const peopleData=await api('/api/tickets/people').catch(()=>null);if(epoch!==sessionEpoch)return;
- const msg=status(),field=(text,...input)=>el('label',{},text,...input),keys=meta.projects.map(p=>p.key);
+ const msg=status(),field=(text,...input)=>el('label',{},text,...input),keys=projectKeys(meta.projects);
  const showRelease=project?.settings?.releases!==false;
  const releases=(meta.releases||[]).filter(r=>r.project===project.id&&r.status==='planned').map(r=>[r.version,r.version]);
  const assignee=assigneeInput('',peopleNames(peopleData),ctx.user);
@@ -1043,6 +1046,7 @@ async function epicPage(wrap,ctx){
  ]));
  if(!first)return;
  const [epic,people]=first;
+ correctAddress('#epics/'+ctx.id,'#epics/'+epic.id);ctx={...ctx,id:epic.id};
  const second=await load(wrap,Promise.all([
   api('/api/tickets?project='+encodeURIComponent(epic.project)+'&limit=5000'),
   api('/api/review?project='+encodeURIComponent(epic.project)+'&status=all').catch(()=>null),
@@ -1054,7 +1058,7 @@ async function epicPage(wrap,ctx){
 }
 
 function renderEpic(wrap,ctx,epic,state={}){
- const {canWrite,meta,user}=ctx,project=meta.projects.find(p=>p.id===epic.project),keys=meta.projects.map(p=>p.key);
+ const {canWrite,meta,user}=ctx,project=meta.projects.find(p=>p.id===epic.project),keys=projectKeys(meta.projects);
  const msg=status();
  if(state.notice){msg.textContent=state.notice;if(state.noticeError)msg.classList.add('error');}
  const projectTickets=(meta.tickets||[]).filter(tk=>tk.project===epic.project);
@@ -1254,8 +1258,15 @@ async function projectPage(wrap,ctx){
   settings?null:wikiApi(wikiApiPath(encoded)+'?project=1').catch(()=>null),
   settings?null:api('/api/tickets/epics?project='+encoded).catch(()=>({epics:[]})),
  ]));if(!result)return;
- const [data,wiki,epicsData]=result,p=data.projects.find(x=>x.id===id);
+ const [data,wiki,epicsData]=result,p=projectNamed(data.projects,id);
  if(!p){const e=new Error(t('Projekt „{id}“ v trackeru není.',{id}));e.status=404;throw e;}
+ if(p.id!==id){
+  // An address from before a rename: the same page under the current id.
+  const address=name=>['#projects',name,...[section,tab].filter(x=>x!==undefined)].join('/');
+  correctAddress(address(id),address(p.id));
+  if(!wrap.isConnected)return;
+  return projectPage(wrap,{...ctx,id:p.id});
+ }
  if(settings)return renderProjectSettings(wrap,ctx,p,tab);
  const epics=Array.isArray(epicsData?.epics)?epicsData.epics:(Array.isArray(data.epics)?data.epics:[]);
  const msg=status(),redraw=()=>projectPage(wrap,ctx).catch(e=>fail(msg,e));
@@ -1552,6 +1563,74 @@ function openUpgradeWizard(p,ctx,onDone){
  start();
 }
 
+// Another id, ticket key or wiki address (POST /api/tickets/projects/rename): the server first says what would change
+// and what stands in the way, then the same input is confirmed with the revision that answer came with.
+const BLOCKERS=()=>({'in-use':t('už se používá'),reserved:t('je vyhrazené jako dřívější název jiného projektu'),
+ retired:t('patřilo smazanému projektu a staré odkazy by vedly na jiné položky'),'not-allowed':t('nejde použít jako adresa wiki')});
+function renameProjectDialog(p){
+ const rename=body=>api('/api/tickets/projects/rename',{id:p.id,...body});
+ const body=el('div',{class:'tk-form'},el('p',{class:'sec-dim',role:'status'},t('Načítám…')));
+ const dialog=el('dialog',{class:'acc-dialog wide tk-dialog','aria-label':t('Změnit ID a zkratku')},el('h3',{},t('Změnit ID a zkratku')),body);
+ const close=()=>el('button',{type:'button',class:'acc-btn',onclick:()=>dialog.close()},t('Zrušit'));
+ const FIELDS=()=>({newId:'ID',newKey:t('Zkratka (prefix položek)'),newWikiId:t('Adresa wiki')});
+ showDialog(dialog);
+ async function open(){
+  const epoch=sessionEpoch,live=()=>epoch===sessionEpoch&&dialog.open;
+  let now;
+  try{now=await rename({dryRun:true});}
+  catch(error){if(live())body.replaceChildren(el('p',{class:'acc-status error',role:'alert'},error.message),el('div',{class:'acc-actions'},close()));return;}
+  if(!live())return;
+  const msg=status(),review=el('div',{}),current={newId:now.id,newKey:now.key,newWikiId:now.wikiId};
+  const wiki=now.wikiId===null?null:el('input',{name:'newWikiId',required:'',pattern:'[a-z][a-z0-9\\-]{1,39}',autocomplete:'off',value:now.wikiId,oninput:()=>{follow=false;edited();}});
+  let follow=now.wikiId===now.id,plan=null;
+  const id=el('input',{name:'newId',required:'',pattern:'[a-z][a-z0-9\\-]{1,39}',autocomplete:'off',value:now.id,oninput:()=>{if(wiki&&follow)wiki.value=id.value;edited();}});
+  const key=el('input',{name:'newKey',required:'',pattern:'[A-Za-z][A-Za-z0-9]{1,9}',autocomplete:'off',value:now.key,oninput:()=>edited()});
+  const submit=el('button',{type:'submit',class:'acc-btn primary'},t('Zkontrolovat změnu'));
+  // A plan belongs to the names it was made for.
+  function edited(){plan=null;review.replaceChildren();msg.textContent='';msg.classList.remove('error');submit.textContent=t('Zkontrolovat změnu');}
+  function wanted(){
+   const names={newId:id.value.trim(),newKey:key.value.trim().toUpperCase(),...(wiki?{newWikiId:wiki.value.trim()}:{})};
+   return Object.fromEntries(Object.entries(names).filter(([field,value])=>value!==current[field]));
+  }
+  function showPlan(){
+   if(plan.blockers.length)return review.replaceChildren(banner({tone:'warn',title:t('Takhle to nejde'),
+    body:plan.blockers.map(({field,reason})=>`${FIELDS()[field]}: ${BLOCKERS()[reason]??reason}`).join(' · ')}));
+   const c=plan.counts;
+   review.replaceChildren(el('ul',{class:'tk-delete-counts'},[['id','newId'],['key','newKey'],['wikiId','newWikiId']].filter(([name])=>plan.changes[name]).map(([name,field])=>
+     el('li',{},FIELDS()[field]+': ',el('span',{class:'tk-mono'},`${plan.changes[name].from} → ${plan.changes[name].to}`))),
+     el('li',{},t('Položky: {n}',{n:c.tickets})),el('li',{},t('Epicy: {n}',{n:c.epics})),el('li',{},t('Releasy: {n}',{n:c.releases})),
+     el('li',{},t('Stránky wiki: {n}',{n:c.wikiPages})),el('li',{},t('Sady Review: {n}',{n:c.reviewSets}))),
+    el('p',{class:'acc-dim'},t('Staré odkazy, čísla položek a adresy budou fungovat dál a nikdo jiný je nedostane. Texty zůstanou tak, jak jsou napsané.')));
+   submit.textContent=t('Přejmenovat');
+  }
+  const form=el('form',{class:'tk-form',onsubmit:async event=>{
+   event.preventDefault();if(submit.disabled)return;
+   const change=wanted();
+   if(!Object.keys(change).length){msg.textContent=t('Nic se nemění.');return;}
+   submit.disabled=true;msg.textContent='';msg.classList.remove('error');
+   try{
+    if(!plan?.ready){
+     const next=await rename({...change,dryRun:true});
+     // What was typed while the answer was on its way needs its own check.
+     if(live()&&JSON.stringify(wanted())===JSON.stringify(change)){plan=next;showPlan();}
+     return;
+    }
+    const saved=await rename({...change,rev:plan.rev});
+    if(epoch!==sessionEpoch)return;
+    projectFilters.delete(p.id);
+    if(filters.project===p.id)filters.project=saved.id;
+    if(releaseFilters.project===p.id)releaseFilters.project=saved.id;
+    if(now.wikiId!==null){notifyWikiNavigation(now.wikiId,true);notifyWikiNavigation(saved.wikiId,true);}
+    if(!dialog.open)return;
+    dialog.close();toast.good(t('Projekt má nové názvy: {id}, {key}.',{id:saved.id,key:saved.key}));
+    location.hash='#projects/'+saved.id;
+   }catch(error){edited();fail(msg,error);}finally{submit.disabled=false;}
+  }},el('div',{class:'tk-grid3'},el('label',{},'ID',id),el('label',{},t('Zkratka (prefix položek)'),key),wiki?el('label',{},t('Adresa wiki'),wiki):null),
+   review,msg,el('div',{class:'acc-actions'},close(),submit));
+  body.replaceChildren(form);id.focus();
+ }
+ open();
+}
 function renderProjectSettings(wrap,ctx,p,section,notice=''){
  const tabs=[['',t('Obecné')],['look',t('Vzhled projektu')],['features',t('Funkce projektu')],['references',t('Reference')]];
  const tab=section??'',settings=p.settings??{};
@@ -1581,7 +1660,8 @@ function renderProjectSettings(wrap,ctx,p,section,notice=''){
   const ver=p.projectVersion??2;
   controls.push(el('div',{class:'tk-grid3'},field('ID',el('input',{readonly:'',value:p.id})),field(t('Zkratka (prefix položek)'),el('input',{readonly:'',value:p.key})),
     field(t('Verze projektu'),el('input',{readonly:'',value:`v${ver}`}))),
-   el('p',{class:'acc-dim'},t('ID a zkratku položek nelze změnit.')),
+   writable?el('div',{},el('button',{type:'button',class:'acc-btn small',onclick:()=>renameProjectDialog(p)},t('Změnit ID, zkratku nebo adresu wiki…'))):null,
+   p.formerIds?.length||p.formerKeys?.length?el('p',{class:'acc-dim'},t('Dřívější ID a zkratky, které dál fungují: {list}',{list:[...(p.formerIds??[]),...(p.formerKeys??[])].join(', ')})):null,
    ver===1&&writable?el('div',{},el('button',{type:'button',class:'acc-btn small primary',onclick:()=>openUpgradeWizard(p,ctx,()=>projectPage(wrap,ctx))},t('Spustit průvodce upgradem'))):null,
    field(t('Název'),el('input',{name:'name',required:'',maxlength:80,value:p.name})),
    field(t('Popis'),el('textarea',{name:'description',rows:3,maxlength:500},p.description||'')),
@@ -1621,7 +1701,7 @@ function renderProjectSettings(wrap,ctx,p,section,notice=''){
    :el('p',{class:'acc-dim'},t('Ke smazání projektu potřebuješ oprávnění zápisu.'))):null;
  show(wrap,header,navigation,form,dangerZone);
 }
-// A new project: the name proposes an id and a key until either is typed by hand; both are permanent.
+// A new project: the name proposes an id and a key until either is typed by hand.
 const slugOf=name=>name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^[^a-z]+|-+$/g,'').slice(0,40);
 const keyOf=name=>{const words=name.normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
  return (words.length>1?words.map(w=>w[0]).join(''):(words[0]||'')).replace(/^[^A-Z]+/,'').slice(0,words.length>1?5:4);};
@@ -1650,7 +1730,7 @@ function newProject(done){
   el('fieldset',{class:'tk-settings-fields'},el('legend',{},t('Volitelné funkce')),
    el('label',{class:'tk-choice'},wikiOpt,el('span',{},el('strong',{},'Wiki'),el('small',{},t('Založí propojenou wiki s domovskou stránkou projektu.')))),
    el('label',{class:'tk-choice'},reviewsOpt,el('span',{},el('strong',{},'Review'),el('small',{},t('Zapne Review pro položky tohoto projektu.'))))),
-  el('p',{class:'acc-dim'},t('Id a zkratka se později nedají změnit; položky budou mít čísla jako APP-1.')),
+  el('p',{class:'acc-dim'},t('Položky budou mít čísla jako APP-1. Id a zkratku můžeš později změnit v nastavení projektu.')),
   msg,el('div',{class:'acc-actions'},el('button',{type:'button',class:'acc-btn',onclick:()=>dialog.close()},t('Zrušit')),el('button',{type:'submit',class:'acc-btn primary'},t('Založit projekt'))));
  const dialog=el('dialog',{class:'acc-dialog wide tk-dialog','aria-label':t('Nový projekt')},el('h3',{},t('Nový projekt')),form);
  showDialog(dialog);name.focus();

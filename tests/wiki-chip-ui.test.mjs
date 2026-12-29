@@ -217,3 +217,12 @@ test('an inventory block on a page draws its folded teasers through the same pat
  assert.equal(teaser.textContent.endsWith('…'),true);
  await settle();
 });
+
+test('a mention that still names a renamed record gets its label and its current link',async t=>{
+ const {fetch}=globalThis;t.after(()=>{globalThis.fetch=fetch;});
+ globalThis.fetch=async()=>Response.json({items:[{kind:'ticket',id:'NEW-1',label:'Renamed item',requested:['OLD-1']}]});
+ const [old,current,editing]=[ticketChip('OLD-1'),ticketChip('NEW-1'),ticketChip('OLD-1',undefined,true)];
+ await settle();
+ for(const chip of [old,current])assert.deepEqual([chip.textContent,chip.getAttribute('href')],['Renamed item','#items/NEW-1']);
+ assert.deepEqual([editing.textContent,editing.getAttribute('href'),editing.getAttribute('data-ref-id')],['Renamed item',null,'OLD-1']);
+});

@@ -25,7 +25,7 @@ function editorDom(){
   element.dataset={};
   element.style={textDecorationLine:''};
   element.setAttribute=(name,value)=>{set(name,value);if(name==='value')element.value=String(value);};
-  Object.defineProperty(element,'lastElementChild',{get:()=>element.children.at(-1)??null});
+  Object.defineProperty(element,'lastElementChild',{configurable:true,get:()=>element.children.at(-1)??null});
   element.contains=node=>{for(let n=node;n;n=n.parentNode)if(n===element)return true;return false;};
   return element;
  };
@@ -118,4 +118,27 @@ test('wiki editor opens directly, retains title and rich text after a stale save
  assert.equal(edit(reader),null);
  assert.match(reader.textContent,/Remote text/);
  assert.doesNotMatch(reader.textContent,/Local content/);
+});
+
+test('an old wiki address opens the page under the current id, with the draft kept under the old one',async t=>{
+ editorDom();
+ t.after(leaveView);
+ const author={...user,id:'second-editor'},key=name=>'wiki-draft:'+JSON.stringify([author.authKind,author.id,name,id]);
+ sessionStorage.setItem(key('old-app'),JSON.stringify({rev:1,title:'Kept draft',doc:pageDoc('Kept words')}));
+ const seen=[];
+ globalThis.fetch=async url=>{
+  if(url==='/api/wiki/old-app')return Response.json({enabled:true,id:project,projectId:project,formerIds:['old-app'],home:id,pages:[{id,title:'Home'}]});
+  if(url===api+'/pages/'+id)return Response.json(page('Home',1,'Original text'));
+  if(url.startsWith('/api/tickets?project='))return Response.json({projects:[{id:project,name:'Example app',formerIds:['old-app']}],tickets:[]});
+  throw new Error('Unexpected request '+url);
+ };
+ location.hash=`#wiki/old-app/${id}`;
+ const root=wikiPage({me:author,sub:'old-app',onWikiTree:(...args)=>seen.push(args)});
+ document.body.replaceChildren(root);
+ await nextTurn();
+ assert.equal(location.hash,href);
+ assert.deepEqual([seen[0][0],seen[0][3].opened],[project,'old-app']);
+ assert.match(root.querySelector('.wiki-editor').textContent,/Kept words/);
+ assert.equal(sessionStorage.getItem(key('old-app')),null);
+ assert.equal(JSON.parse(sessionStorage.getItem(key(project))).title,'Kept draft');
 });

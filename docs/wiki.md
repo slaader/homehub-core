@@ -9,7 +9,9 @@ can open an enabled wiki. A person or API key with `tickets:write` can set up a 
 Choose **New child page** on Home or any other page. Use the page tree, the breadcrumb or the
 **Child pages** list to navigate. **Move page** changes the parent for a page and its subtree.
 Choose **Edit** and change **Page title** to rename a page. Page URLs and ticket backlinks keep
-the same IDs through moves and renames. Home stays at the root.
+the same IDs through moves and renames. Home stays at the root. When a project's wiki address changes
+([Project Settings](projects-v2.md#changing-the-id-key-and-wiki-address)), links with the old one still open the
+same pages and files, and the browser shows the new address.
 
 - The formatting toolbar offers headings, lists, quotes, code, links and common inline styles.
 - Insert a table, then place the caret in a cell to add or remove rows and columns or toggle the header.
@@ -261,7 +263,8 @@ record to read its description and incoming uses. A project author with Referenc
 share a local record globally. Its ID and existing mentions stay the same.
 
 Inside any inline-run array, use `{t:"ref",kind,id,label}` for a machine, model, project, Custom record
-or wiki page. The label is a fallback. For wiki pages use the stable composite ID `project/pageId`.
+or wiki page. The label is a fallback. For wiki pages use the composite ID `project/pageId`. A mention may name a renamed project,
+key or wiki by a former name: the page stores the current one.
 Ticket links keep their existing `{t:"ticket",id}` run. A page summary exposes unique typed targets
 in the optional `links.refs` array and ticket IDs in `links.tickets`. A mention opens the source. On a
 page, ticket or project, expand **References and where used** to read incoming links and their excerpts.

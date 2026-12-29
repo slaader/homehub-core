@@ -3,6 +3,7 @@ import {closeSync,createReadStream,existsSync,fsyncSync,linkSync,mkdirSync,openS
 import {open,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {ASSET_ID,exactKeys,normalizeDoc,WIKI_LIMITS} from '../public/wiki-doc.js';
+import {createFormerNames} from './former-names.mjs';
 import {validImportPath} from './git-lfs-git.mjs';
 import {validFullName} from './git-lfs-providers.mjs';
 import {LIMITS,matchesReviewMedia,SHA} from './review-store.mjs';
@@ -234,7 +235,7 @@ export async function readWikiChunk(stream,max=RAW_CHUNK){
 
 export function createWikiAssets(db,root,wiki,{now=Date.now,maxBytes=Number(process.env.WIKI_MAX_BYTES||process.env.REVIEW_MAX_BYTES)||DEFAULT_BUDGET,
  syncDirectory=syncFile}={}){
- const store=wikiCollection(db),parts=path.join(root,'uploads'),payloads=path.join(root,'blobs');
+ const store=wikiCollection(db),names=createFormerNames(db),parts=path.join(root,'uploads'),payloads=path.join(root,'blobs');
  const part=id=>path.join(parts,id);
  const payload=digest=>path.join(payloads,digest);
  // The state directory is provisioned by the database. Flush each entry below it even on retry:
@@ -379,7 +380,9 @@ export function createWikiAssets(db,root,wiki,{now=Date.now,maxBytes=Number(proc
    if(['digest-mismatch','invalid-media','invalid','limit'].includes(error.message))await abandon(id,actor);
    throw error;
   }
-  const result=await store.change({wikis:[upload.project],uploads:[id],assets:upload.project+'/',blobs:[upload.digest],grants:grant?[grant.key]:[]},data=>{
+  // Checking a large file takes time; the wiki may have been renamed meanwhile.
+  const space=names.space(upload.project);
+  const result=await store.change({wikis:[space],uploads:[id],assets:space+'/',blobs:[upload.digest],grants:grant?[grant.key]:[]},data=>{
    const current=checkUpload(data.uploads[0],actor,now());
    if(!data.wikis.length)fail('not-found');
    if(current.assetId){
@@ -483,7 +486,7 @@ export function createWikiAssets(db,root,wiki,{now=Date.now,maxBytes=Number(proc
  }
  async function media(project,id,actor){
   if(typeof id!=='string'||!ASSET_ID.test(id))fail('not-found');
-  const asset=await store.get('assets',wikiKey(project,id));
+  const asset=await store.get('assets',wikiKey(names.space(project),id));
   if(!canUseAsset(asset,actor))fail('not-found');
   const file=payload(asset.digest);
   if(!existsSync(file)||statSync(file).size!==asset.size)fail('not-found');

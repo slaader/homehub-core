@@ -59,7 +59,8 @@ Settings are saved through the project save that already exists: `POST /api/tick
   rev check, so two saves of different fields from the same rev cannot both win: the second is refused and its
   client reads again and reapplies.
 - **Create.** A new project may pass `settings`; omitted fields start at the defaults.
-- **Identity.** `id` and `key` never change. Ticket numbering (`<KEY>-<n>`) continues as before.
+- **Identity.** Saving settings never changes `id` or `key`. General offers a separate, checked
+  [rename](projects-v2.md#changing-the-id-key-and-wiki-address) that does. Ticket numbering (`<KEY>-<n>`) continues as before.
 
 ### Prior state and upgrade
 

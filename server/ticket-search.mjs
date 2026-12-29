@@ -23,6 +23,9 @@ const sha256=text=>createHash('sha256').update(text).digest('hex');
 const plain=x=>Boolean(x)&&typeof x==='object'&&!Array.isArray(x);
 const blankExtraction=()=>({attachments:0,indexed:0,unsupported:0,oversize:0,invalid:0,missing:0,capacity:0,metadataCapacity:0,ticketCapacity:0});
 const chunkCount=text=>{const n=Array.from(text).length;return n?Math.max(1,Math.ceil((n-100)/700)):0;};
+// fields.formerIds: the ids a renamed project's ticket had; found as text, never sent to an embedding provider.
+const FIELDS=['type','status','priority','release','assignee','labels'];
+const fieldsOf=t=>({...Object.fromEntries(FIELDS.map(k=>[k,t[k]])),...(t.formerIds?{formerIds:t.formerIds}:{})});
 const lexicalText=d=>[d.text,d.ticket,d.project,d.attachment,d.name,d.type,d.by,d.at,d.createdAt,d.size,d.sha256,...Object.values(d.fields??{}).flat()].filter(v=>v!==undefined&&v!==null).join(' ');
 
 function bounded(value,fallback,min,max,message='Invalid ticket search bound'){
@@ -92,13 +95,13 @@ function openCacheDb(directory){
  }
 }
 
-function validateSearchInput(input,defaultMinScore){
+function validateSearchInput(input,defaultMinScore,filters=ticketFilter){
  if(!plain(input)||Object.keys(input).some(k=>!SEARCH_KEYS.includes(k)))throw new Error('invalid');
  const {query,mode='text',minScore,...raw}=input;
  if(typeof query!=='string'||query.length>200||!QUERY_WORD.test(query)||!SEARCH_MODES.includes(mode))throw new Error('invalid');
  const cutoff=minScore===undefined?defaultMinScore:minScore;
  if(typeof cutoff!=='number'||!Number.isFinite(cutoff)||cutoff<0||cutoff>1)throw new Error('invalid');
- const {f,match}=ticketFilter(raw);
+ const {f,match}=filters(raw);
  const limit=f.limit===undefined?20:Number(f.limit);
  if(f.limit!==undefined&&(!/^\d+$/.test(String(f.limit))||!Number.isInteger(limit)||limit<1||limit>100))throw new Error('invalid');
  return {query,mode,cutoff,limit,match};
@@ -397,7 +400,7 @@ export function createTicketSearch(directory,{db,tickets,ticketFiles,env=process
  }
 
  function describe(t){
-  const fields=Object.fromEntries(['type','status','priority','release','assignee','labels'].map(k=>[k,t[k]]));
+  const fields=fieldsOf(t);
   const base={ticket:t.id,project:t.project,fields};
   const entry={
    signature:JSON.stringify(t),
@@ -501,7 +504,7 @@ export function createTicketSearch(directory,{db,tickets,ticketFiles,env=process
    if(closed)return;
    await yieldTurn();
    if(closed)return;
-   const t=e.ticket,fields=Object.fromEntries(['type','status','priority','release','assignee','labels'].map(k=>[k,t[k]]));
+   const t=e.ticket,fields=fieldsOf(t);
    const base={ticket:t.id,project:t.project,fields};
    const body=[t.title,t.description,...(t.comments||[]).map(c=>`${c.by}\n${c.text}`),...(t.refs||[]),t.assignee,t.reporter].filter(Boolean).join('\n');
    const beforeBody=e.content.length;
@@ -711,7 +714,7 @@ export function createTicketSearch(directory,{db,tickets,ticketFiles,env=process
 
  async function search(input){
   if(closed)throw new Error('Search is closed');
-  const {query,mode,cutoff,limit,match}=validateSearchInput(input,minScore);
+  const {query,mode,cutoff,limit,match}=validateSearchInput(input,minScore,tickets.validateSearchFilters);
   await start();
   if(closed)throw new Error('Search is closed');
   const revBefore=tickets.searchRevision(),genBefore=generation;
@@ -775,11 +778,12 @@ export function createTicketSearch(directory,{db,tickets,ticketFiles,env=process
   if(closed)throw new Error('Search is closed');
   if(!db)throw new Error('Search database is required');
   if(!plain(input)||Object.keys(input).some(k=>!SEARCH_ALL_KEYS.includes(k)))throw new Error('invalid');
-  const {mode='text',...query}=input;
+  const {mode='text',...asked}=input,query=typeof asked.project==='string'&&tickets.names?{...asked,project:tickets.names.project(asked.project)}:asked;
   // Epics and review sets have only the full-text index; the hybrid modes search tickets.
   if(!SEARCH_MODES.includes(mode)||(mode!=='text'&&(input.kind==='review'||input.kind==='epic')))throw new Error('invalid');
   const revision=tickets.searchRevision();
-  const base=db.search(query);
+  const options=typeof query.q==='string'&&tickets.searchFirst?{first:tickets.searchFirst(query.q)}:{};
+  const base=db.search(query,options);
   const limit=Number(input.limit??20);
   await start();
   if(closed)throw new Error('Search is closed');
@@ -832,7 +836,7 @@ export function createTicketSearch(directory,{db,tickets,ticketFiles,env=process
    return {q:query.q,total:0,results:[],mode,semanticAvailable:available,attachmentSearch:{state:available?'indexing':'disabled',extraction:status().extraction}};
   }
   if(revision!==tickets.searchRevision()){
-   return {...(mode==='text'?db.search(query):{q:query.q,total:0,results:[]}),mode,semanticAvailable:available,attachmentSearch:{state:'indexing',extraction:status().extraction}};
+   return {...(mode==='text'?db.search(query,options):{q:query.q,total:0,results:[]}),mode,semanticAvailable:available,attachmentSearch:{state:'indexing',extraction:status().extraction}};
   }
   return {...base,total:results.length,results:results.slice(0,limit),mode:found.mode,semanticAvailable:available,attachmentSearch:{state:found.state,extraction:found.extraction}};
  }

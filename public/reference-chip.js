@@ -21,7 +21,8 @@ async function flush(){
   try{
    const {items}=await referenceApi('/resolve',{refs:group.map(({kind,id})=>({kind,id}))});
    if(current!==generation)return;
-   const records=new Map(items.map(r=>[referenceKey(r),r]));
+   // requested: the former ids a renamed record was asked for by.
+   const records=new Map(items.flatMap(r=>[r,...(r.requested??[]).map(id=>({...r,asked:id}))]).map(r=>[referenceKey({kind:r.kind,id:r.asked??r.id}),r]));
    for(const item of group)for(const paint of item.listeners)paint(records.get(referenceKey(item)));
   }catch{/* Keep the saved text and source link if the lookup could not complete. */}
  }
@@ -37,7 +38,8 @@ export function referenceChip(ref,editing=false){
  const key=referenceKey(ref),item=waiting.get(key)??{kind:ref.kind,id:ref.id,listeners:[]};
  waiting.set(key,item);
  item.listeners.push(record=>{
-  if(record){chip.textContent=record.label;chip.setAttribute('data-ref-label',record.label);return;}
+  if(record){chip.textContent=record.label;chip.setAttribute('data-ref-label',record.label);
+   if(!editing&&record.id!==ref.id)chip.setAttribute('href',chipHref(record));return;}
   chip.removeAttribute('href');chip.classList.add('wiki-ticket-missing');chip.title=t('Reference nebyla nalezena.');
  });
  return chip;

@@ -6,7 +6,7 @@ import {createReadStream} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
-import {createTicketStore,ticketAuthors,TICKET_ID,EPIC_ID,TICKET_TYPES,TICKET_STATUSES,TICKET_PRIORITIES,RELEASE_STATUSES,PROJECT_TYPES,PROJECT_COLORS,PROJECT_VIEWS,TICKET_ATTACHMENTS,EPIC_SPEC_LIMIT,EPIC_BODY_LIMIT} from '../tickets-store.mjs';
+import {createTicketStore,ticketAuthors,TICKET_ID,EPIC_ID,PROJECT_ID,PROJECT_KEY,TICKET_TYPES,TICKET_STATUSES,TICKET_PRIORITIES,RELEASE_STATUSES,PROJECT_TYPES,PROJECT_COLORS,PROJECT_VIEWS,TICKET_ATTACHMENTS,EPIC_SPEC_LIMIT,EPIC_BODY_LIMIT} from '../tickets-store.mjs';
 import {createProjectLifecycle} from '../project-lifecycle.mjs';
 import {authoredProvenance} from '../provenance.mjs';
 import {createTicketFiles,cleanName,inline as inlineFile,FILE_LIMITS} from '../ticket-files.mjs';
@@ -33,9 +33,10 @@ const EPIC_MESSAGES={...TICKET_MESSAGES,
  conflict:['Epic nebo ticket se mezitím změnil. Načti ho znovu a změnu zopakuj.','The epic or a ticket changed in the meantime. Read it again and repeat the change.','It changed since you read it. Read it again (epic_get / ticket_get), then reapply your change with the new rev.']};
 const PROJECT_MESSAGES={...TICKET_MESSAGES,
  invalid:['Neplatný požadavek na projekt (zkontroluj pole a potvrzení klíčem nebo názvem).','Invalid project request (check the fields and the confirmation by key or name).','Invalid project request: check the fields; a deletion needs confirmation equal to the project key or name.'],
+ 'name-taken':['Id, zkratka nebo adresa wiki je obsazená, nebo zůstává vyhrazená projektu, který ji měl.','The id, key or wiki address is in use, or stays reserved for the project that had it.','That id, key or wiki id is in use, or reserved as a former name. Call project_rename with dryRun:true to see which one and why.'],
  'not-found':['Projekt neexistuje.','The project does not exist.','No such project. Use projects_list to find the right id.'],
  conflict:['Projekt nebo jeho obsah se od náhledu změnil. Načti náhled znovu.','The project or what it holds changed since the preview. Load the preview again.','The project changed since you read it (or since project_delete_preview). Read it again and repeat with the new rev and snapshot.']};
-const TICKET_MCP_CODES=new Set(['unavailable-reference','invalid','not-found','conflict','limit','forbidden']);
+const TICKET_MCP_CODES=new Set(['unavailable-reference','invalid','not-found','conflict','limit','forbidden','name-taken']);
 async function runTickets(state,fn,messages=TICKET_MESSAGES){
  if(!state?.tickets)throw toolError('Tickets are not available on this Home Hub.');
  try{return await fn(state.tickets);}
@@ -50,7 +51,7 @@ const SEARCH_MESSAGES={
  unavailable:['Hledání teď nejde.','Search is unavailable right now.'],
 };
 const say=(pair,c)=>pair[c?.principal?.authKind==='api-key'?1:0];
-const STATUS={'too-large':413,'unavailable-reference':400,invalid:400,forbidden:403,'not-found':404,conflict:409,limit:409};
+const STATUS={'too-large':413,'unavailable-reference':400,invalid:400,forbidden:403,'not-found':404,conflict:409,limit:409,'name-taken':409};
 const errorWith=(messages,code)=>(e,c)=>[STATUS[e.message]||503,e.message==='forbidden'?'SCOPE_REQUIRED':code,say(messages[e.message]||messages.unavailable,c)];
 const ticketsError=errorWith(TICKET_MESSAGES,'TICKETS_FAILED'),epicsError=errorWith(EPIC_MESSAGES,'TICKETS_FAILED'),projectsError=errorWith(PROJECT_MESSAGES,'TICKETS_FAILED');
 const searchError=(e,c)=>[e.message==='invalid'?400:503,'SEARCH_FAILED',say(SEARCH_MESSAGES[e.message]||SEARCH_MESSAGES.unavailable,c)];
@@ -134,9 +135,9 @@ export default {
  id:'tracker',title:'Project Tracker',
  mcpInstructions:[
   'Tracker: projects_list, tickets_list, ticket_get, epic_get. ticket_search and ticket_hybrid_search find tickets. search also finds epics and reviews. ticket_attachment_get reads files.',
-  {scope:'tickets:write',text:'With tickets:write: project_save then ticket_create. ticket_update uses the returned rev; ticket_comment appends. release_save/project_save: omit rev to create. project_delete takes project_delete_preview\'s snapshot. ticket_attachment_put: up to 32 KiB; larger files use HTTP.'},
+  {scope:'tickets:write',text:'With tickets:write: project_save then ticket_create. ticket_update uses the returned rev; ticket_comment appends. release_save/project_save: omit rev to create. project_delete takes project_delete_preview\'s snapshot. project_rename: id, key, wiki id. ticket_attachment_put: up to 32 KiB; larger files use HTTP.'},
  ],
- assets:['tracker-view.js','tracker-md.js','tracker-attach.js','search-view.js','platform-settings-view.js','tickets.css','i18n-en-tracker.js'],
+ assets:['tracker-view.js','tracker-md.js','tracker-attach.js','project-names.js','search-view.js','platform-settings-view.js','tickets.css','i18n-en-tracker.js'],
  nav:[
   {group:'Project Tracker',hash:'projects',labelKey:'Projekty',view:'tracker-view.js#trackerPage',order:40},
   {hash:'epics',label:'Epics',view:'tracker-view.js#trackerPage',hidden:true},
@@ -168,7 +169,7 @@ export default {
     catch(e){let read=0;try{for await(const chunk of c.req){read+=chunk.length;if(read>FILE_LIMITS.file)break;}}catch{}throw e;}
     const saved=await ticketFiles.put(c.req,{name:c.url.searchParams.get('name'),declaredLength:Number(c.req.headers['content-length'])},
      file=>tickets.attach(id,file,who(c)));
-    c.subject=id;return c.json(201,withProvenance(c,saved));}},
+    c.subject=saved.id;return c.json(201,withProvenance(c,saved));}},
   write('/api/tickets',201,async c=>{const ticket=await c.state.tickets.create(c.input,who(c));return {subject:ticket.id,body:ticket};}),
   write('/api/tickets/update',200,async c=>{const saved=await c.state.tickets.update(c.input,who(c));return {subject:saved.id||saved.project,body:saved};}),
   write('/api/tickets/comment',200,async c=>{const saved=await c.state.tickets.comment(c.input,who(c));return {subject:saved.id||saved.project,body:saved};}),
@@ -178,6 +179,8 @@ export default {
   // Project deletion and the v1 → v2 upgrade (docs/projects-v2.md §5, §6). The preview's snapshot goes back with the deletion.
   {method:'GET',match:/^\/api\/tickets\/projects\/([a-z][a-z0-9-]{1,39})\/delete-preview$/,scope:'tickets:write',error:projectsError,handler:async c=>c.json(200,await c.state.projectLifecycle.preview(c.params[1],c.principal))},
   write('/api/tickets/projects/delete',200,async c=>{const out=await c.state.projectLifecycle.remove(c.input,who(c),c.principal);return {subject:out.id,body:out};},{error:projectsError}),
+  // Another id, ticket key or Wiki id; dryRun:true only says what would change. The old names keep working.
+  write('/api/tickets/projects/rename',200,async c=>{const out=await c.state.projectLifecycle.rename(c.input,c.principal);return {subject:out.id,body:out};},{error:projectsError}),
   write('/api/tickets/projects/upgrade',200,async c=>{const out=await c.state.projectLifecycle.upgrade(c.input,who(c));return {subject:out.project.id,body:out};},{error:projectsError,bodyLimit:1048576}),
   // Epics. The GET patterns come before the ticket catch-all below.
   {method:'GET',path:'/api/tickets/epics',error:epicsError,handler:async c=>c.json(200,await c.state.tickets.listEpics(c.query))},
@@ -194,7 +197,7 @@ export default {
     catch(e){let read=0;try{for await(const chunk of c.req){read+=chunk.length;if(read>FILE_LIMITS.file)break;}}catch{}throw e;}
     const saved=await ticketFiles.put(c.req,{name:c.url.searchParams.get('name'),declaredLength:Number(c.req.headers['content-length'])},
      file=>tickets.attachEpic(id,file,who(c)));
-    c.subject=id;return c.json(201,withProvenance(c,saved));}},
+    c.subject=saved.id;return c.json(201,withProvenance(c,saved));}},
   {method:'GET',match:/^\/api\/tickets\/epics\/([A-Z][A-Z0-9]{1,9}-E[1-9][0-9]{0,5})\/attachments\/([0-9a-f-]{36})$/,error:epicsError,handler:c=>serveAttachment(c,c.state.tickets.epicAttachment(c.params[1],c.params[2]))},
   {method:'GET',path:'/api/tickets',error:ticketsError,handler:async c=>c.json(200,await listed(c))},
   // Full-text search inside tickets with the list's field filters (status, assignee, label, release, …).
@@ -259,7 +262,7 @@ export default {
    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
    run:(args,{state,principal})=>runTickets(state,t=>t.saveRelease(args,principal.username))},
   {name:'project_save',scope:'tickets:write',title:'Tickets: create or change a project',
-   description:'Create a project (id, key, name, type, labels) or change the name, description, type, labels or settings of an existing one. The key is the ticket prefix (key APP → tickets APP-1, APP-2, …); id and key can never change, and both must be unused. Omit rev to create; to change a project pass the rev shown in projects_list. settings is partial: pass only the fields to change, the others keep their values. releases, reviews and wiki only show or hide those parts of the project pages; globalReferences:false limits reference suggestions in the project to its own sources, machines and projects. createWiki:true (when creating) also creates the linked wiki with its "<Name> Home" page. projectVersion is read-only (projects_list shows it); a version-1 project moves to 2 through the upgrade wizard.',
+   description:'Create a project (id, key, name, type, labels) or change the name, description, type, labels or settings of an existing one. The key is the ticket prefix (key APP → tickets APP-1, APP-2, …); both must be unused, and only project_rename changes them later. Omit rev to create; to change a project pass the rev shown in projects_list. settings is partial: pass only the fields to change, the others keep their values. releases, reviews and wiki only show or hide those parts of the project pages; globalReferences:false limits reference suggestions in the project to its own sources, machines and projects. createWiki:true (when creating) also creates the linked wiki with its "<Name> Home" page. projectVersion is read-only (projects_list shows it); a version-1 project moves to 2 through the upgrade wizard.',
    inputSchema:{type:'object',properties:{id:{type:'string',pattern:'^[a-z][a-z0-9-]{1,39}$',description:'Lowercase id used in URLs and filters, e.g. my-app.'},key:{type:'string',pattern:'^[A-Z][A-Z0-9]{1,9}$',description:'Ticket prefix: 2-10 capital letters or digits, e.g. APP. Required when creating.'},
     name:{type:'string',minLength:1,maxLength:80},description:{type:'string',maxLength:500},type:{type:['string','null'],enum:[...PROJECT_TYPES,null],description:'web, app, game or other; decides which kind of review variants a set opens on.'},
     labels:{type:'array',maxItems:10,items:{type:'string',pattern:'^[a-z0-9][a-z0-9-]{0,29}$'},description:'Lowercase tags for the project, as for tickets.'},
@@ -282,6 +285,14 @@ export default {
     required:['id','rev','confirmation','snapshot'],additionalProperties:false},
    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
    run:(args,{state,principal})=>runTickets(state,()=>state.projectLifecycle.remove(args,principal.username,principal),PROJECT_MESSAGES)},
+  {name:'project_rename',scope:'tickets:write',title:'Tickets: change a project id, key or wiki id',
+   description:'Change the id, the ticket key and/or the id of the linked wiki space of an existing project, in one step. Tickets, epics, releases, wiki pages and files, review sets and references move with their revisions, history and comments. Old addresses, ticket ids and arguments with the old names keep working, and nobody else can take the old names; the project itself can go back to one. Call it with dryRun:true first: it writes nothing and returns the current names and rev, changes, counts and blockers (field and reason: in-use, reserved, retired for a key of a deleted project, not-allowed). Then pass that rev. project_save changes the display name.',
+   inputSchema:{type:'object',properties:{id:{type:'string',pattern:PROJECT_ID.source,description:'Project id now, as in projects_list.'},rev:{type:'integer',minimum:1,description:'Project rev from projects_list or the dry run. Optional only with dryRun.'},
+    newId:{type:'string',pattern:PROJECT_ID.source,description:'New project id, e.g. my-app.'},newKey:{type:'string',pattern:PROJECT_KEY.source,description:'New ticket prefix, e.g. APP: ticket OLD-7 becomes APP-7.'},
+    newWikiId:{type:'string',pattern:PROJECT_ID.source,description:'New id of the linked wiki space, the <id> in #wiki/<id>. It does not follow newId by itself.'},
+    dryRun:{type:'boolean',description:'Only report what would change.'}},required:['id'],additionalProperties:false},
+   annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+   run:(args,{state,principal})=>runTickets(state,()=>state.projectLifecycle.rename(args,principal),PROJECT_MESSAGES)},
   {name:'epics_list',scope:'read',title:'Epics: list',
    description:'List epics with field filters, each with counts of its tickets per status and total (cancelled included; progress is usually done over the rest). Without spec, comment text, history or attachments; use epic_get for the full epic and its rev, and tickets_list with epic to list its tickets.',
    inputSchema:{type:'object',properties:EPIC_FILTER_PROPS,additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false},
@@ -317,8 +328,8 @@ export default {
    annotations:{readOnlyHint:true,openWorldHint:false},
    async run({id,attachment,...rest},{state}){
     if(Object.keys(rest).length)throw toolError('Invalid attachment request.');
-    const a=await runTickets(state,t=>t.attachment(id,attachment));if(!state.ticketFiles)throw toolError('Attachments are not available on this Home Hub.');
-    const meta={id:a.id,ticket:id,name:a.name,type:a.type,size:a.size,by:a.by,at:a.at,url:`/api/tickets/${id}/attachments/${a.id}`};
+    const {a,ticket}=await runTickets(state,async t=>({a:await t.attachment(id,attachment),ticket:(await t.get(id)).id}));if(!state.ticketFiles)throw toolError('Attachments are not available on this Home Hub.');
+    const meta={id:a.id,ticket,name:a.name,type:a.type,size:a.size,by:a.by,at:a.at,url:`/api/tickets/${ticket}/attachments/${a.id}`};
     let f;try{f=await state.ticketFiles.read(a.sha256);}catch{throw toolError('The attachment file is missing on the server.');}
     if(a.type.startsWith('image/')&&f.size<=5*1024*1024)return {mcpContent:[{type:'text',text:JSON.stringify(meta)},{type:'image',data:(await readFile(f.path)).toString('base64'),mimeType:a.type}],meta};
     if(a.type==='text/plain'&&f.size<=256*1024)return {mcpContent:[{type:'text',text:JSON.stringify(meta)},{type:'text',text:await readFile(f.path,'utf8')}],meta};
@@ -387,6 +398,7 @@ export default {
    ['GET','/api/tickets/<ID>/attachments/<id>','read','Soubor přílohy; obrázky, text, zvuk a video přímo (i po částech přes Range), ostatní ke stažení.'],
    ['GET','/api/tickets/projects/<id>/delete-preview','tickets:write','Co by smazání projektu odstranilo: počty, kolize referencí, rev a snapshot.'],
    ['POST','/api/tickets/projects/delete','tickets:write','Smazání projektu {id, rev, confirmation, snapshot, deleteWiki, deleteReviews, promoteReferences}.'],
+   ['POST','/api/tickets/projects/rename','tickets:write','Změna ID, zkratky a adresy wiki {id, rev, newId?, newKey?, newWikiId?, dryRun?}; staré adresy fungují dál.'],
    ['POST','/api/tickets/projects/upgrade','tickets:write','Dokončení průvodce v1 → v2 {id, rev, type, labels, settings, renameWikiHome, epics}.'],
    ['GET','/api/tickets/epics?project=&status=','read','Epicy s počty ticketů podle stavu.'],
    ['GET','/api/tickets/epics/<ID>','read','Jeden epic celý (spec, komentáře, historie, rev).'],

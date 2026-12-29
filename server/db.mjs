@@ -10,7 +10,7 @@ import {readFile,rename} from 'node:fs/promises';
 import path from 'node:path';
 
 // SEARCH_VERSION 2 indexes epics (kind 'epic'); a bump rebuilds every kind on first use.
-const SCHEMA=7,SEARCH_VERSION=2;
+const SCHEMA=8,SEARCH_VERSION=2;
 // Schema 6 gives every tracker project its settings (server/tickets-store.mjs → PROJECT_SETTINGS, the same values).
 export const PROJECT_SETTINGS_V6='{"color":null,"view":"board","releases":true,"reviews":true,"wiki":true,"globalReferences":true}';
 // The schema version of hub.db, for the data-epoch table (tests/data-epoch.test.mjs).
@@ -99,6 +99,9 @@ function migrate(db){
    }
    db.exec('PRAGMA user_version=7');
   }
+  // Schema 8: a renamed project row carries formerIds and formerKeys, a renamed Wiki space formerIds
+  // (server/former-names.mjs). No row changes here; the number keeps out older code, which would give an old name away.
+  if(from<8)db.exec('PRAGMA user_version=8');
   db.exec('COMMIT');
  }catch(error){db.exec('ROLLBACK');throw error;}
 }
@@ -115,6 +118,8 @@ function wrap(db,file){
   count:q('SELECT count(*) n FROM docs WHERE kind=? AND coll=?'),
   put:q('INSERT INTO docs(kind,coll,id,doc) VALUES(?,?,?,?) ON CONFLICT(kind,coll,id) DO UPDATE SET doc=excluded.doc'),
   del:q('DELETE FROM docs WHERE kind=? AND coll=? AND id=?'),
+  readdress:q('UPDATE docs SET id=?,doc=? WHERE kind=? AND coll=? AND id=?'),
+  searchRows:q('SELECT rowid,id FROM search WHERE kind=?'),reindex:q('UPDATE search SET id=?,project=?,updated=?,title=?,body=? WHERE rowid=?'),
   unindex:q('DELETE FROM search WHERE kind=? AND id=?'),index:q('INSERT INTO search(kind,id,project,updated,title,body) VALUES(?,?,?,?,?,?)'),
   clearIndex:q('DELETE FROM search WHERE kind=?'),
   indexVersion:q('SELECT version FROM search_version WHERE kind=?'),setIndexVersion:q('INSERT OR REPLACE INTO search_version(kind,version) VALUES(?,?)'),
@@ -172,6 +177,34 @@ function wrap(db,file){
    }
    return {data:join(JSON.parse(st.meta.get(kind).doc),colls),previous};
   }
+  // Visits rows of one subcollection inside an open transaction and gives them a new id or document where they are:
+  // the others are never loaded and the order of the rows stays. filter: {id}, {prefix} (of the id) and/or
+  // {containing: [text, …]} (JSON text of the document, any of them). map(doc) changes the parsed document and
+  // returns its row id, or null to leave the row alone. write:false only counts. Search entries follow the rows.
+  function rewrite(coll,{id=null,prefix=null,containing=null},map,{write=true}={}){
+   const where=['kind=?','coll=?'],args=[kind,coll];
+   if(id!==null){where.push('id=?');args.push(id);}
+   if(prefix!==null){where.push('id>=? AND id<?');args.push(prefix,prefix+'\uffff');}
+   if(containing){if(!containing.length)return 0;where.push(`(${containing.map(()=>'instr(doc,?)>0').join(' OR ')})`);args.push(...containing);}
+   // The ids first, then one document at a time: together they may be large.
+   const ids=db.prepare(`SELECT id FROM docs WHERE ${where.join(' AND ')} ORDER BY rowid`).all(...args).map(r=>r.id),entries=new Map();
+   const entryRow=(searchKind,entryId)=>{
+    if(!entries.has(searchKind))entries.set(searchKind,new Map(st.searchRows.all(searchKind).map(r=>[r.id,r.rowid])));
+    return entries.get(searchKind).get(entryId);
+   };
+   let changed=0;
+   for(const rowId of ids){
+    const old=JSON.parse(st.row.get(kind,coll,rowId).doc),before=write?search(coll,old):null,next=map(old);
+    if(next===null)continue;
+    changed++;
+    if(!write)continue;
+    st.readdress.run(next,JSON.stringify(old),kind,coll,rowId);
+    const e=search(coll,old);if(!e)continue;
+    const values=[e.id,e.project??null,e.updated??null,e.title??'',e.body??''],at=before&&entryRow(before.kind,before.id);
+    if(at!==undefined&&at!==null)st.reindex.run(...values,at);else st.index.run(e.kind,...values);
+   }
+   return changed;
+  }
   function reindex(data){
    const {colls}=split(data);
    tx(()=>{
@@ -210,7 +243,7 @@ function wrap(db,file){
    async write(data){await ensure();save(data);},
    async reindex(){await ensure();reindex(load());},
   };
-  internals.set(store,{kind,ensure,select,persist,count:coll=>st.count.get(kind,coll).n});
+  internals.set(store,{kind,ensure,select,persist,rewrite,count:coll=>st.count.get(kind,coll).n});
   return store;
  }
 
@@ -221,7 +254,9 @@ function wrap(db,file){
  // of them back; otherwise each collection saves its changed selected rows (deleted rows lose their search
  // entries too) and the in-memory state of each follows only once the commit succeeded. durable commits with
  // synchronous=FULL (before a caller removes files the old rows needed); readOnly reads one consistent snapshot
- // and writes nothing. Returns what fn returns.
+ // and writes nothing. fn's third argument has one rewrite function per collection: rewrite(coll, filter, map)
+ // changes rows in place, ids included, without selecting them (a row fn changes through its data must not be
+ // rewritten too), and returns how many; under readOnly it only counts. Returns what fn returns.
  const internals=new WeakMap();
  async function changeCollections(entries,fn,{durable=false,readOnly=false}={}){
   if(!Array.isArray(entries)||!entries.length||typeof fn!=='function')throw new TypeError('changeCollections needs entries and a function');
@@ -236,7 +271,7 @@ function wrap(db,file){
   let after=[];
   const body=()=>{
    const loaded=parts.map(({part,selection})=>part.select(selection));
-   const result=fn(loaded.map(l=>l.data),parts.map(({part})=>part.count));
+   const result=fn(loaded.map(l=>l.data),parts.map(({part})=>part.count),parts.map(({part})=>(coll,filter,map)=>part.rewrite(coll,filter,map,{write:!readOnly})));
    if(result&&typeof result.then==='function')throw new TypeError('changeCollections: fn must be synchronous');
    if(!readOnly)after=parts.map(({part,selection},i)=>part.persist(loaded[i].data,{selection,previous:loaded[i].previous}));
    return result;
@@ -266,8 +301,8 @@ function wrap(db,file){
  // Full-text search. Input is plain words, never FTS syntax: each word is quoted and prefix-matched (AND).
  const KINDS=['ticket','epic','review'];
  // max: the largest limit a caller may ask for. HTTP and MCP callers get 100; a store that filters the hits
- // further (tickets-store search) passes its own ceiling.
- function search({q,kind,project,limit=20}={},{max=100,snippets=true,ids=null,countAll=false}={}){
+ // further (tickets-store search) passes its own ceiling. first: the id ranked first, when it is not q itself.
+ function search({q,kind,project,limit=20}={},{max=100,snippets=true,ids=null,countAll=false,first=q}={}){
   if(typeof q!=='string'||q.length>200)throw new Error('invalid');
   if(kind!==undefined&&kind!==''&&!KINDS.includes(kind)||project!==undefined&&project!==''&&!/^[a-z][a-z0-9-]{1,39}$/.test(project))throw new Error('invalid');
   limit=Number(limit);if(!Number.isInteger(limit)||limit<1||limit>max)throw new Error('invalid');
@@ -279,7 +314,7 @@ function wrap(db,file){
   if(ids){if(!ids.length)return {q,total:0,results:[]};where.push(`id IN (${ids.map(()=>'?').join(',')})`);args.push(...ids);}
   // A query that is an id (APP-12, R-3) puts that very record first; everything else is ranked by relevance.
   const rows=db.prepare(`SELECT kind,id,project,updated,${snippets?"highlight(search,4,char(1),char(2)) title,snippet(search,5,char(1),char(2),'…',14) snippet":"title,NULL snippet"},bm25(search,0,0,0,0,4,1) score
-   FROM search WHERE ${where.join(' AND ')} ORDER BY (id=?) DESC, score LIMIT ?`).all(...args,q.trim().toUpperCase(),limit);
+   FROM search WHERE ${where.join(' AND ')} ORDER BY (id=?) DESC, score LIMIT ?`).all(...args,first.trim().toUpperCase(),limit);
   // \u0001…\u0002 mark the matches; the UI renders them as <mark> through text nodes, never as HTML.
   const total=countAll?db.prepare(`SELECT count(*) n FROM search WHERE ${where.join(' AND ')}`).get(...args).n:rows.length;
   return {q,total,results:rows.map(r=>({kind:r.kind,id:r.id,project:r.project,updatedAt:r.updated,title:r.title,snippet:r.snippet,score:Number((-r.score).toPrecision(4))}))};

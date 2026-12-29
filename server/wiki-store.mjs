@@ -1,7 +1,9 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {exactKeys,extractLinks,normalizeDoc,PAGE_ID,WIKI_ITEM_ID,WIKI_LIMITS,wikiTitle,wikiAssetIds,wikiAttachment,wikiAttachmentRefs,wikiDisplayType} from '../public/wiki-doc.js';
+import {exactKeys,extractLinks,normalizeDoc,PAGE_ID,wikiInlineGroups,WIKI_ITEM_ID,WIKI_LIMITS,wikiTitle,wikiAssetIds,wikiAttachment,wikiAttachmentRefs,wikiDisplayType} from '../public/wiki-doc.js';
 import {PROJECT_ID,TICKET_ID} from './tickets-store.mjs';
 import {createMentionGuard} from './references.mjs';
+import {createFormerNames,formerAfter} from './former-names.mjs';
+import {referenceKey} from '../public/reference-format.js';
 
 export const WIKI_SCHEMA=5;
 export const WIKI_SPACE_ID=/^[a-z][a-z0-9-]{1,39}$/;
@@ -87,7 +89,27 @@ function spaceRecord(space){
  const id=space.id??space.project;
  const projectId=Object.hasOwn(space,'projectId')?space.projectId:(space.project??null);
  const name=typeof space.name==='string'&&space.name.trim()?space.name.trim():id;
- return {id,name,projectId,home:space.home,count:space.count,createdAt:space.createdAt,createdBy:space.createdBy};
+ return {id,name,projectId,home:space.home,count:space.count,createdAt:space.createdAt,createdBy:space.createdBy,
+  ...(space.formerIds?.length?{formerIds:space.formerIds}:{})};
+}
+
+// Typed mentions in arrays of inline runs under the names their targets have now. names: a mapping of
+// server/former-names.mjs. Changes the runs in place and says whether it did.
+function currentMentions(groups,names){
+ const known=new Map();
+ let changed=false;
+ for(const runs of groups)for(const run of runs){
+  if(run.t!=='ticket'&&run.t!=='ref')continue;
+  const kind=run.kind??'ticket',key=referenceKey({kind,id:run.id});
+  if(!known.has(key))known.set(key,names.reference(kind,run.id));
+  if(known.get(key)!==run.id){run.id=known.get(key);changed=true;}
+ }
+ return changed;
+}
+function currentLinks({tickets,refs,...rest},names){
+ const now=refs?.map(({kind,id})=>({kind,id:names.reference(kind,id)}));
+ return {...rest,tickets:[...new Set(tickets.map(names.item))],
+  ...(now?{refs:[...new Map(now.map(ref=>[referenceKey(ref),ref])).values()]}:{})};
 }
 
 export function wikiCollection(db){
@@ -260,7 +282,7 @@ function defaultHomeTitle(name){return wikiTitle(`${name} Home`);}
 
 function createSpaceInData(data,{id,name,projectId=null,description='',homeTitle},by,at){
  if(data.wikis.some(w=>spaceKey(w)===id||(projectId!==null&&spaceRecord(w).projectId===projectId)))fail('conflict');
- if(data.pages.some(p=>p.project===id))fail('conflict');
+ if(data.pages.some(p=>p.project===id)||data.wikis.some(w=>w.formerIds?.includes(id)))fail('conflict');
  const rootId=pageId();
  const blocks=[{t:'h',level:1,c:plainText(name)}];
  if(description)blocks.push({t:'p',c:plainText(description)});
@@ -318,6 +340,8 @@ function removeSpaceInData(data,space,at=now()){
 
 export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,cleanupFiles=null}={}){
  const store=wikiCollection(db);
+ // Callers may use a name from before a rename.
+ const names=createFormerNames(db);
  const wikiTargetSync=createWikiTargetLookup(db);
  const wikiProjectSync=id=>wikiTargetSync(id)?.projectId??null;
  const guardMentions=mentionGuard??createMentionGuard({db,tickets,wiki:{wikiTargetSync,wikiProjectSync}});
@@ -331,6 +355,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function projectOf(id){
   if(!matches(id,PROJECT_ID))fail('invalid');
+  id=names.project(id);
   return (await allProjects()).find(project=>project.id===id)??fail('not-found');
  }
 
@@ -342,15 +367,16 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function spaceOf(id){
   if(!matches(id,WIKI_SPACE_ID))fail('invalid');
-  const raw=await store.get('wikis',id);
+  const raw=await store.get('wikis',names.space(id));
   if(!raw)fail('not-found');
   return resolveSpaceView(raw);
  }
 
  async function spaceOrProjectOf(id){
   if(!matches(id,WIKI_SPACE_ID))fail('invalid');
-  const raw=await store.get('wikis',id);
+  const raw=await store.get('wikis',names.space(id));
   if(raw)return resolveSpaceView(raw);
+  id=names.project(id);
   const project=(await allProjects()).find(p=>p.id===id);
   if(!project)fail('not-found');
   return {id:project.id,name:project.name,projectId:project.id};
@@ -358,6 +384,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function spaceForProject(projectId){
   if(!matches(projectId,PROJECT_ID))fail('invalid');
+  projectId=names.project(projectId);
   const wikis=await store.list('wikis');
   const found=wikis.map(spaceRecord).find(w=>w.projectId===projectId);
   if(!found)return null;
@@ -382,16 +409,20 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function list(id,{projectOnly=false}={}){
   if(!matches(id,WIKI_SPACE_ID))fail('invalid');
-  const direct=projectOnly?null:await store.get('wikis',id);
+  // The address of a space wins over the project of the same name; formerIds let a client find what it kept under them.
+  const direct=projectOnly?null:await store.get('wikis',names.space(id));
   if(direct){
    const view=await resolveSpaceView(direct);
-   return {enabled:true,id:view.id,name:view.name,projectId:view.projectId,home:view.home,pages:orderedTree(await store.list('summaries',view.id+'/'))};
+   return {enabled:true,id:view.id,name:view.name,projectId:view.projectId,home:view.home,
+    ...(view.formerIds?{formerIds:view.formerIds}:{}),pages:orderedTree(await store.list('summaries',view.id+'/'))};
   }
+  id=names.project(id);
   const project=(await allProjects()).find(p=>p.id===id);
   if(!project)fail('not-found');
   const linked=(await store.list('wikis')).map(spaceRecord).find(w=>w.projectId===project.id);
   if(!linked)return {enabled:false};
-  return {enabled:true,id:linked.id,name:project.name,projectId:project.id,home:linked.home,pages:orderedTree(await store.list('summaries',linked.id+'/'))};
+  return {enabled:true,id:linked.id,name:project.name,projectId:project.id,home:linked.home,
+   ...(linked.formerIds?{formerIds:linked.formerIds}:{}),pages:orderedTree(await store.list('summaries',linked.id+'/'))};
  }
 
  async function index({includeHidden=false}={}){
@@ -424,7 +455,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function get(spaceId,id){
   if(!matches(spaceId,WIKI_SPACE_ID)||typeof id!=='string'||!PAGE_ID.test(id))fail('invalid');
-  return await store.get('pages',wikiKey(spaceId,id))??fail('not-found');
+  return await store.get('pages',wikiKey(names.space(spaceId),id))??fail('not-found');
  }
 
  async function assetsByIds(spaceId,ids){
@@ -469,6 +500,9 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(!matches(input.id,WIKI_SPACE_ID))fail('invalid');
   if(input.create!==undefined&&typeof input.create!=='boolean')fail('invalid');
   const intent=mode!=='auto'?mode:input.create===true?'create':input.create===false?'update':'auto';
+  // Creating needs an unused name; a change may name the space by an id it had.
+  if(intent==='create'&&names.reservedId(input.id))fail('conflict');
+  input={...input,id:names.space(input.id),...(typeof input.projectId==='string'?{projectId:names.project(input.projectId)}:{})};
   const name=input.name===undefined?undefined:wikiSpaceName(input.name);
   const hasProjectId=Object.hasOwn(input,'projectId');
   const projectId=input.projectId;
@@ -480,6 +514,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
    const existing=data.wikis.find(w=>spaceKey(w)===input.id);
    if(!existing){
     if(intent==='update')fail('not-found');
+    if(names.reservedId(input.id))fail('conflict');
     if(targetProject){
      if(!projectExistsSync(targetProject.id))fail('not-found');
      if(RESERVED_SPACE_IDS.has(input.id)&&input.id!==targetProject.id)fail('invalid');
@@ -537,7 +572,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function deleteSpace(input){
   if(!exactKeys(input,['id'])||!matches(input.id,WIKI_SPACE_ID))fail('invalid');
-  const spaceId=input.id,prefix=spaceId+'/';
+  const spaceId=names.space(input.id),prefix=spaceId+'/';
   const result=await store.change({wikis:[spaceId],pages:prefix,summaries:prefix,assets:prefix,uploads:null,blobs:null,receipts:prefix,grants:prefix},data=>{
    const raw=data.wikis[0];
    if(!raw)fail('not-found');
@@ -558,7 +593,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(!exactKeys(input,['project','parentId','title','doc','requestId']))fail('invalid');
   const title=wikiTitle(input.title);
   if(!matches(input.project,WIKI_SPACE_ID))fail('invalid');
-  const spaceId=input.project,id=pageId(),key=wikiKey(spaceId,id);
+  const spaceId=names.space(input.project),id=pageId(),key=wikiKey(spaceId,id);
   const parent=input.parentId===undefined?undefined:parentOf(input.parentId);
   const doc=input.doc===undefined?emptyDoc():normalizeDoc(input.doc);
   const validate=await guardMentions(docRefs(doc));
@@ -576,6 +611,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
    if(!data.summaries.some(page=>page.id===parentId))fail('invalid-parent');
    if(data.pages.length)fail('conflict');
    validate(space.projectId);
+   currentMentions(wikiInlineGroups(doc),names);
    updateAssetReferences(data.assets,doc,null,actor);
    const page=makePage(spaceId,id,parentId,title,doc,by,now());
    wiki.count++;
@@ -590,7 +626,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(!exactKeys(input,['project','id','rev','title','doc'])||(input.title===undefined&&input.doc===undefined))fail('invalid');
   checkedIdentity(input);
   if(!matches(input.project,WIKI_SPACE_ID))fail('invalid');
-  const title=input.title===undefined?undefined:wikiTitle(input.title),spaceId=input.project;
+  const title=input.title===undefined?undefined:wikiTitle(input.title),spaceId=names.space(input.project);
   const key=wikiKey(spaceId,input.id);
   // Read only the previous asset IDs here. The revision and space ownership are checked again inside the write transaction.
   const doc=input.doc===undefined?undefined:normalizeDoc(input.doc);
@@ -606,6 +642,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
    checkRevision(page,input.rev);
    const fields=[];
    if(title!==undefined&&title!==page.title){page.title=title;fields.push('title');}
+   if(doc!==undefined)currentMentions(wikiInlineGroups(doc),names);
    if(doc!==undefined&&JSON.stringify(doc)!==JSON.stringify(page.doc)){
     validate(space.projectId,docRefs(page.doc));
     updateAssetReferences(data.assets,doc,page.doc,actor);
@@ -621,7 +658,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(input?.documentUploadId===undefined)return update(input,by,actor);
   const {documentUploadId,...rest}=input;
   if(rest.doc!==undefined||!readDocument)fail('invalid');
-  return update({...rest,doc:await readDocument(documentUploadId,rest.project,actor)},by,actor);
+  return update({...rest,doc:await readDocument(documentUploadId,names.space(rest.project),actor)},by,actor);
  }
 
  async function patch(input,by,actor=by){
@@ -629,7 +666,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   checkedIdentity(input);
   const {id,rev,patch:edit}=input;
   if(!exactKeys(edit,['tableId','rowId','cells'])||!itemId(edit.rowId)||!matches(input.project,WIKI_SPACE_ID))fail('invalid');
-  const spaceId=input.project,key=wikiKey(spaceId,id);
+  const spaceId=names.space(input.project),key=wikiKey(spaceId,id);
   const validate=await guardMentions(patchCandidateRefs(edit.cells));
   return store.change({wikis:[spaceId],pages:[key],summaries:[key]},data=>{
    const wiki=data.wikis[0];
@@ -647,6 +684,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
     ?normalizeDoc({v:1,blocks:[{t:'inventory',id:table.id,columns:nonNullCols.map(column=>({id:column.id,label:'c'})),
      rows:[{id:row.id,cells:Object.fromEntries(nonNullCols.map(column=>[column.id,edit.cells[column.id]]))}]}]}).blocks[0].rows[0].cells
     :{};
+   currentMentions(Object.values(normalized).flatMap(cell=>cell.c?[cell.c]:[]),names);
    const merged={...row.cells};
    for(const [column,cell] of edits){
     if(cell===null)delete merged[column];
@@ -713,7 +751,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(!exactKeys(input,['project','id','rev','parentId']))fail('invalid');
   checkedIdentity(input);
   if(!matches(input.project,WIKI_SPACE_ID))fail('invalid');
-  const parentId=parentOf(input.parentId),spaceId=input.project,key=wikiKey(spaceId,input.id);
+  const parentId=parentOf(input.parentId),spaceId=names.space(input.project),key=wikiKey(spaceId,input.id);
   return store.change({wikis:[spaceId],pages:[key],summaries:spaceId+'/'},data=>{
    if(!data.wikis.length)fail('not-found');
    const page=data.pages[0],tree=new Map(data.summaries.map(entry=>[entry.id,entry]));
@@ -739,7 +777,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   const {assetId,label,caption,displayAssetId,initialClip}=input;
   const ref=wikiAttachment({assetId,label,caption,displayAssetId,initialClip});
   const ids=ref.displayAssetId?[assetId,ref.displayAssetId]:[assetId];
-  const spaceId=input.project,key=wikiKey(spaceId,input.id);
+  const spaceId=names.space(input.project),key=wikiKey(spaceId,input.id);
   const receipt=retryKey(spaceId,'attach',input.requestId,actor,true),fingerprint=hash([input.id,input.rev,groupId,tableId,rowId,columnId,position,ref]);
   return store.change({wikis:[spaceId],pages:[key],summaries:[key],assets:ids.map(id=>wikiKey(spaceId,id)),receipts:[receipt]},data=>{
    const prior=replay(data,fingerprint);
@@ -774,6 +812,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
 
  async function backlinks(id){
   if(typeof id!=='string'||!TICKET_ID.test(id))fail('invalid');
+  id=names.item(id);
   try{await tickets.get(id);}catch(error){if(error.message==='not-found')return [];throw error;}
   return (await summaries()).filter(page=>page.links.tickets.includes(id))
    .map(({project,id,title,updatedAt})=>({project,id,title,updatedAt}))
@@ -836,6 +875,58 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
    data.updatedAt=at;
    return {detached:true,space:spaceRecord(space)};
   },
+  // Why a space or project may not take an id: null, or the reason a rename reports. address: the id becomes the
+  // address of the space, where some words are routes.
+  idBlocker(data,space,project,id,{address=false}={}){
+   if(address&&RESERVED_SPACE_IDS.has(id))return 'not-allowed';
+   if(data.wikis.some(other=>other!==space&&spaceKey(other)===id))return 'in-use';
+   const holder=names.idHolder(id);
+   return holder.project&&holder.project!==project.id||holder.space&&holder.space!==(space&&spaceKey(space))?'reserved':null;
+  },
+  // Everything under a space's id moves to its new one, and every typed mention of the renamed names follows, in
+  // any space. Page ids, revisions and history stay; a link to a page is an address and resolves by itself.
+  readdress(data,change,moved,rewrite,at=now()){
+   const {id:project,wikiId}=change,counts={wikiPages:0,wikiFiles:0,mentions:0};
+   if(moved.traces.length){
+    const mentioned={containing:moved.traces};
+    const relink=links=>{
+     const next=currentLinks(links,moved);
+     return JSON.stringify(next)===JSON.stringify(links)?null:next;
+    };
+    counts.mentions=rewrite('pages',mentioned,page=>{
+     if(!currentMentions(wikiInlineGroups(page.doc),moved))return null;
+     page.links=currentLinks(page.links,moved);
+     return pageRow(page);
+    });
+    rewrite('summaries',mentioned,entry=>{const links=relink(entry.links);if(!links)return null;entry.links=links;return pageRow(entry);});
+    rewrite('receipts',mentioned,receipt=>{const links=receipt.result.links&&relink(receipt.result.links);if(!links)return null;receipt.result.links=links;return receipt.key;});
+   }
+   if(wikiId&&(project.from!==project.to||wikiId.from!==wikiId.to))rewrite('wikis',{id:wikiId.from},space=>{
+    if(wikiId.from!==wikiId.to)space.formerIds=formerAfter(space.formerIds,wikiId);
+    space.id=wikiId.to;space.projectId=project.to;delete space.project;
+    return space.id;
+   });
+   // An imported file names the project of the Review set it was copied from.
+   if(project.from!==project.to)rewrite('assets',{containing:[`"project":"${project.from}"`]},asset=>{
+    if(asset.source?.kind!=='review'||asset.source.project!==project.from)return null;
+    asset.source.project=project.to;return pageRow(asset);
+   });
+   // Before a project has a wiki, its source grants are kept under the project's own id.
+   const {from,to}=wikiId??project,prefix=from+'/',rekey=key=>to+key.slice(from.length);
+   if(from!==to){
+    const place=row=>{row.project=to;return pageRow(row);};
+    rewrite('grants',{prefix},grant=>{grant.project=to;return grant.key=rekey(grant.key);});
+    if(wikiId){
+     counts.wikiPages=rewrite('pages',{prefix},place);
+     rewrite('summaries',{prefix},place);
+     counts.wikiFiles=rewrite('assets',{prefix},place);
+     rewrite('receipts',{prefix},receipt=>{receipt.result.project=to;return receipt.key=rekey(receipt.key);});
+     rewrite('uploads',{containing:[`"project":"${from}"`]},upload=>{if(upload.project!==from)return null;upload.project=to;return upload.id;});
+    }
+   }
+   data.revision++;data.updatedAt=at;
+   return counts;
+  },
   removeUnlinkedGrants(data,projectId,at=now()){
    if(data.wikis.some(space=>spaceKey(space)===projectId))return;
    const retained=data.grants.filter(grant=>grant.project!==projectId);
@@ -856,5 +947,5 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   },
  };
 
- return {summaries,version:store.version,projectOf,spaceOf,spaceOrProjectOf,spaceForProject,spaces,index,list,get,withAssets,read,setup,saveSpace,createSpace,updateSpace,deleteSpace,create,update,save,patch,move,attach,backlinks,pruneReceipts,wikiTargetSync,wikiProjectSync,lifecycle};
+ return {names,summaries,version:store.version,projectOf,spaceOf,spaceOrProjectOf,spaceForProject,spaces,index,list,get,withAssets,read,setup,saveSpace,createSpace,updateSpace,deleteSpace,create,update,save,patch,move,attach,backlinks,pruneReceipts,wikiTargetSync,wikiProjectSync,lifecycle};
 }

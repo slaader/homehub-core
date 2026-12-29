@@ -17,7 +17,7 @@ async function scratch(t,prefix){const dir=await mkdtemp(path.join(os.tmpdir(),p
 test('project settings: the agreed defaults, the same in the store and the schema-6 migration',()=>{
  assert.deepEqual(PROJECT_SETTINGS,DEFAULTS);
  assert.deepEqual(JSON.parse(PROJECT_SETTINGS_V6),DEFAULTS);
- assert.equal(DB_SCHEMA,7);
+ assert.equal(DB_SCHEMA,8);
 });
 
 test('project settings: seeded, created and legacy projects read the defaults; partial changes merge under rev',async t=>{

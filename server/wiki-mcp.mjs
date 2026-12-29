@@ -6,8 +6,8 @@ import {decodeWikiChunk,MANIFEST_FILES,MCP_CHUNK} from './wiki-assets.mjs';
 
 const str=(description,extra={})=>({type:'string',description,...extra});
 const id=str('Stable ID');
-const project=str('Wiki space ID or project ID from wiki_spaces_list / projects_list');
-const spaceId=str('Immutable wiki space slug (lowercase letters, digits, hyphens)',{pattern:'^[a-z][a-z0-9-]{1,39}$'});
+const project=str('Wiki space ID or project ID from wiki_spaces_list / projects_list; a former ID works too');
+const spaceId=str('Wiki space slug (lowercase letters, digits, hyphens)',{pattern:'^[a-z][a-z0-9-]{1,39}$'});
 const spaceName=str('Wiki space display name',{minLength:1,maxLength:80});
 const optionalProjectId={type:['string','null'],pattern:'^[a-z][a-z0-9-]{1,39}$',description:'Linked tracker project ID, or null for a standalone wiki space.'};
 const pageId=str('Stable wiki page ID');
@@ -60,7 +60,7 @@ function compact(meta){
 }
 
 function spaceView(space){
- return {id:space.id,name:space.name,projectId:space.projectId,home:space.home,count:space.count,
+ return {id:space.id,name:space.name,projectId:space.projectId,home:space.home,count:space.count,...(space.formerIds?{formerIds:space.formerIds}:{}),
   ...(space.visible!==undefined?{visible:space.visible}:{}),url:withUrl(space.id),homeUrl:withUrl(space.id,space.home)};
 }
 
@@ -80,7 +80,7 @@ function tool(name,description,properties,required,run,{read=false,retry=false,d
 }
 
 export const wikiTools=[
- tool('spaces_list','List wiki spaces (both project-linked and standalone). Each entry has its immutable space id, display name, optional projectId, home page id, page count and visibility.',
+ tool('spaces_list','List wiki spaces (both project-linked and standalone). Each entry has its space id, display name, optional projectId, home page id, page count and visibility.',
   {includeHidden:{type:'boolean',description:'Include project wikis hidden from the sidebar by project settings (default true).'}},[],async ({includeHidden=true},{state})=>{
    const spaces=await state.wiki.spaces({includeHidden});
    return {spaces:spaces.map(spaceView)};
@@ -90,7 +90,7 @@ export const wikiTools=[
    const space=await state.wiki.createSpace(input,by);
    return spaceView(space);
   }),
- tool('space_update','Rename a standalone wiki space or attach a standalone space to an existing project without a wiki. Space id stays immutable.',
+ tool('space_update','Rename a standalone wiki space or attach a standalone space to an existing project without a wiki. The space id stays; project_rename changes that of a linked space.',
   {id:spaceId,name:spaceName,projectId:optionalProjectId},['id'],async (input,{state},by)=>{
    const space=await state.wiki.updateSpace(input,by);
    return spaceView(space);
@@ -101,7 +101,8 @@ export const wikiTools=[
   {project},['project'],async ({project},{state})=>{
    const result=await state.wiki.list(project);
    const target=result.id??project;
-   return {...result,project,url:withUrl(target),...(result.pages?{pages:result.pages.map(mutation)}:{})};
+   // The id the caller used, unless it is a former one.
+   return {...result,project:result.enabled&&project!==result.projectId?target:project,url:withUrl(target),...(result.pages?{pages:result.pages.map(mutation)}:{})};
   },{read:true}),
  tool('get','Read a wiki page. Omit pageId for Home. Use mode=summary for counts, mode=inventory for up to 20 selected rows and columns, or mode=assets for up to 100 referenced asset records.',
   {project,pageId,mode:{enum:['full','summary','inventory','assets']},tableId,rowIds:stringList('Filter by row IDs',WIKI_LIMITS.rows),
@@ -162,7 +163,7 @@ export const wikiTools=[
  tool('asset_import','Copy a pinned Git LFS object or Review variant file into the destination wiki. Project readers can view it once attached. Git repositories and cross-project Review sets require an administrator grant.',
   {project,source},['project','source'],async (input,c,by,actor)=>{
    const {assetId,asset,review,captionSuggestion}=await c.state.sources.importAsset(input,actor,c.principal);
-   return {project:input.project,assetId,asset,source:asset.source,url:asset.url,...(review?{review,captionSuggestion}:{})};
+   return {project:asset.project,assetId,asset,source:asset.source,url:asset.url,...(review?{review,captionSuggestion}:{})};
   }),
  tool('attachment_add','Attach an asset to groupId, or tableId + rowId + columnId. GLB and video attachments can have a second asset for playback. Position is zero-based and defaults to append. Retry with the same request ID and original revision.',
   {...pageArgs,groupId:id,tableId:id,rowId:id,columnId:id,assetId:id,displayAssetId:str('Optional GLB or video preview asset ID'),

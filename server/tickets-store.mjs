@@ -6,6 +6,7 @@
 // Epics (docs/projects-v2.md §2) are one row each too (coll 'epics', id <KEY>-E<n>); a ticket names at most one
 // epic of its own project. Errors are thrown as Error('invalid' | 'not-found' | 'conflict' | 'limit').
 import {createMentionGuard} from './references.mjs';
+import {createFormerNames,formerAfter} from './former-names.mjs';
 import {createWikiProjectLookup} from './wiki-store.mjs';
 import {referenceHref} from '../public/reference-format.js';
 import {markdownReferences} from '../public/tracker-markdown-format.js';
@@ -43,7 +44,8 @@ export const CLOSED=Object.freeze(['done','cancelled']);
 export const TICKET_ID=/^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,5}$/;
 export const PROJECT_ID=/^[a-z][a-z0-9-]{1,39}$/;
 export const EPIC_ID=/^[A-Z][A-Z0-9]{1,9}-E[1-9][0-9]{0,5}$/;
-const PROJECT_KEY=/^[A-Z][A-Z0-9]{1,9}$/,VERSION=/^(?!none$)[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/,LABEL=/^[a-z0-9][a-z0-9-]{0,29}$/,DAY=/^\d{4}-\d{2}-\d{2}$/;
+export const PROJECT_KEY=/^[A-Z][A-Z0-9]{1,9}$/;
+const VERSION=/^(?!none$)[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/,LABEL=/^[a-z0-9][a-z0-9-]{0,29}$/,DAY=/^\d{4}-\d{2}-\d{2}$/;
 // How many files one ticket holds. The upload route asks before it stores a file (server/core/tracker.mjs).
 export const TICKET_ATTACHMENTS=20;
 const LIMITS={projects:50,releases:500,tickets:5000,epics:1000,comments:200,history:200,labels:10,refs:20,attachments:TICKET_ATTACHMENTS,assign:500,upgradeEpics:20};
@@ -81,8 +83,8 @@ const summary=({comments,history,attachments,...t})=>({...t,epic:t.epic??null,co
 const epicSummary=({comments,history,attachments,spec,...e})=>({...e,comments:comments.length,attachments:(attachments||[]).length});
 
 const rows=(list,key)=>(list||[]).map(x=>[key(x),x]),docs=list=>(list||[]).map(([,d])=>d);
-// What a project's rows are selected by in one transaction: its key prefixes its tickets and epics (keys are unique
-// and permanent, and the hyphen ends the prefix), its id its releases.
+// What a project's rows are selected by in one transaction: its key prefixes its tickets and epics (keys are unique,
+// a rename changes the rows with the key, and the hyphen ends the prefix), its id its releases.
 export const projectSelection=p=>({projects:[p.id],releases:p.id+'/',tickets:p.key+'-',epics:p.key+'-'});
 // What the search box finds a ticket by: id and title (weighted), then description, comments, attachment names, labels, refs and people.
 export const ticketSearch=(coll,t)=>coll!=='tickets'?null:{kind:'ticket',id:t.id,project:t.project,updated:t.updatedAt,title:`${t.id} ${t.title}`,
@@ -91,7 +93,6 @@ export const ticketSearch=(coll,t)=>coll!=='tickets'?null:{kind:'ticket',id:t.id
 // An epic is found by its id and title (weighted), then description, spec, comments, attachment names, labels, refs and people.
 export const epicSearch=(coll,e)=>coll!=='epics'?null:{kind:'epic',id:e.id,project:e.project,updated:e.updatedAt,title:`${e.id} ${e.title}`,
  body:[e.description,e.spec,...e.comments.map(c=>c.text),...(e.attachments||[]).map(a=>a.name),e.labels.join(' '),e.refs.join(' '),e.assignee,e.reporter].filter(Boolean).join('\n')};
-const trackerSearch=(coll,d)=>ticketSearch(coll,d)??epicSearch(coll,d);
 
 // Who made a ticket and who changed it later, as [name, at] pairs (server/provenance.mjs → authoredProvenance).
 export const ticketAuthors=t=>({created:[[t.reporter,t.createdAt]],
@@ -118,6 +119,13 @@ export function ticketFilter(filter,keys=FILTERS){
 // files: the attachment blobs (server/ticket-files.mjs), for the cleanup a project deletion hands back.
 export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seedProjects=[],mentionGuard=null,files:blobs=null}={}){
  let queue=Promise.resolve(),searchRevision=0;const searchListeners=new Set();
+ // Callers may use a name the project had before a rename; every operation starts with the current one.
+ const names=createFormerNames(db),current=input=>names.current(input,{project:'project',id:'item',epic:'item'});
+ // A record of a renamed project is also found by the ids it had.
+ const trackerSearch=(coll,d)=>{
+  const e=ticketSearch(coll,d)??epicSearch(coll,d),former=e?names.former(e.kind,e.id):[];
+  return former.length?{...e,body:[e.body,...former].filter(Boolean).join('\n')}:e;
+ };
  const store=db.collection('tickets',{empty:()=>empty(seedProjects),legacy:path.join(root,'tickets.json'),searchKinds:['ticket','epic'],search:trackerSearch,
   valid:d=>d?.schema===1&&Array.isArray(d.projects)&&Array.isArray(d.releases)&&Array.isArray(d.tickets)&&(d.epics===undefined||Array.isArray(d.epics)),
   split:({projects,releases,tickets,epics,...meta})=>({meta,colls:{projects:rows(projects,p=>p.id),releases:rows(releases,r=>r.project+'/'+r.version),tickets:rows(tickets,t=>t.id),epics:rows(epics,e=>e.id)}}),
@@ -132,6 +140,8 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  // Whether a row other than coll/id still names this attachment file. Tickets and epics share the blobs.
  const fileUsedQuery=db.db.prepare("SELECT 1 FROM docs WHERE kind='tickets' AND coll IN ('tickets','epics') AND instr(doc,?)>0 AND NOT (coll=? AND id=?) LIMIT 1");
  const fileUsedSync=(sha,coll='',id='')=>Boolean(fileUsedQuery.get(`"sha256":"${sha}"`,coll,id));
+ // For checks inside another store's transaction: current names only. A write prepared under a name that a rename
+ // took away meanwhile is refused here instead of storing the old name.
  const hasProjectSync=id=>Boolean(hasProjectQuery.get(id));
  const ticketProjectSync=id=>ticketProjectQuery.get(id)?.project??null;
  const epicProjectSync=id=>typeof id==='string'&&EPIC_ID.test(id)?epicProjectQuery.get(id)?.project??null:null;
@@ -144,19 +154,19 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
     const now=new Date().toISOString(),result=fn(data,now,count);data.revision++;data.updatedAt=now;return result;
    },{durable})).then(result=>{if(Object.hasOwn(selection,'tickets'))notify();return result;});queue=run.catch(()=>{});return run;
  }
- const projectOf=(data,id)=>data.projects.find(p=>p.id===id)||fail('invalid');
+ const projectOf=(data,id)=>data.projects.find(p=>p.id===names.project(id))||fail('invalid');
  function releaseOf(data,project,version){
   if(version===null)return null;
   if(typeof version!=='string'||!VERSION.test(version))fail('invalid');
   return data.releases.find(r=>r.project===project&&r.version===version)?.version||fail('invalid');
  }
- const ticketOf=(data,id)=>(typeof id==='string'&&TICKET_ID.test(id)&&data.tickets.find(t=>t.id===id))||fail('not-found');
- const epicOf=(data,id)=>(typeof id==='string'&&EPIC_ID.test(id)&&data.epics.find(e=>e.id===id))||fail('not-found');
+ const ticketOf=(data,id)=>(typeof id==='string'&&TICKET_ID.test(id)&&data.tickets.find(t=>t.id===names.item(id)))||fail('not-found');
+ const epicOf=(data,id)=>(typeof id==='string'&&EPIC_ID.test(id)&&data.epics.find(e=>e.id===names.item(id)))||fail('not-found');
  // A ticket's epic: null, or an epic of the ticket's own project.
  function epicFor(data,project,value){
   if(value===null||value==='')return null;
   if(typeof value!=='string'||!EPIC_ID.test(value))fail('invalid');
-  return data.epics.find(e=>e.id===value&&e.project===project)?.id||fail('invalid');
+  return data.epics.find(e=>e.id===names.item(value)&&e.project===project)?.id||fail('invalid');
  }
  const keyOfEpic=id=>id.slice(0,id.lastIndexOf('-E'));
  const pushHistory=(x,entry)=>{x.history.push(entry);x.history=x.history.slice(-LIMITS.history);};
@@ -189,12 +199,12 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  // authors: true adds `authors` = {created, changes, seeded} over the projects, releases and tickets of the
  // project filter (not the other filters): who made and changed them, and how many projects the site seeded.
  async function list(filter={},{authors=false}={}){
-  const {f,match}=ticketFilter(filter);
+  const {f,match}=ticketFilter(current(filter));
   if(f.q&&f.q.length>100)fail('invalid');
   const {data,summarized}=await view();
-  const q=f.q?f.q.toLowerCase():null,limit=f.limit===undefined?null:Number(f.limit);
+  const q=f.q?f.q.toLowerCase():null,asked=f.q?searchFirst(f.q):null,limit=f.limit===undefined?null:Number(f.limit);
   if(limit!==null&&!(Number.isInteger(limit)&&limit>0&&limit<=LIMITS.tickets))fail('invalid');
-  let tickets=data.tickets.filter(t=>match(t)&&(!q||[t.id,t.title,t.description,...t.labels].join('\n').toLowerCase().includes(q)));
+  let tickets=data.tickets.filter(t=>match(t)&&(!q||t.id===asked||[t.id,t.title,t.description,...t.labels].join('\n').toLowerCase().includes(q)));
   tickets.sort((a,b)=>TICKET_STATUSES.indexOf(a.status)-TICKET_STATUSES.indexOf(b.status)||TICKET_PRIORITIES.indexOf(b.priority)-TICKET_PRIORITIES.indexOf(a.priority)||b.updatedAt.localeCompare(a.updatedAt));
   const total=tickets.length;if(limit)tickets=tickets.slice(0,limit);
   // Release progress is counted over all tickets, not just the filtered ones.
@@ -217,13 +227,15 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  async function projects(){return (await store.list('projects')).map(publicProject);}
  async function get(id){
   if(typeof id!=='string'||!TICKET_ID.test(id))fail('not-found');
-  const t=await store.get('tickets',id);if(!t)fail('not-found');return ticketOut(t);
+  const t=await store.get('tickets',names.item(id));if(!t)fail('not-found');return ticketOut(t);
  }
+ // The id a query names when it is one, current or former: the search ranks that record first.
+ const searchFirst=q=>names.item(q.trim().toUpperCase());
  // Full-text search over tickets (title, description, comments, attachment names, labels, refs, people) with the
  // same field filters as list(). Plain words, every word a prefix match; best match first. Each hit is the list
  // summary plus `snippet` (matched words wrapped in \u0001…\u0002) and `score`.
  async function search(filter={}){
-  const {f,match}=ticketFilter(filter);
+  const {f,match}=ticketFilter(current(filter));
   if(typeof f.q!=='string'||f.q.length>200||!/[\p{L}\p{N}_]/u.test(f.q))fail('invalid');
   const limit=f.limit===undefined?20:Number(f.limit);if(!(Number.isInteger(limit)&&limit>0&&limit<=100))fail('invalid');
   const {data,summarized}=await view(),byId=new Map(data.tickets.map(t=>[t.id,t]));
@@ -231,7 +243,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   // Apply field filters before ranking, then materialize/snippet only the requested page.
   const filtered=Object.keys(f).some(k=>!['q','project','limit'].includes(k));
   const ids=filtered?data.tickets.filter(match).map(t=>t.id):null;
-  const hits=db.search({...query,limit},{ids,countAll:true,snippets:false});
+  const hits=db.search({...query,limit},{ids,countAll:true,snippets:false,first:searchFirst(f.q)});
   const page=hits.results.map(r=>({r,t:byId.get(r.id)})).filter(x=>x.t);
   const snippets=new Map(db.search({...query,limit},{ids:page.map(x=>x.t.id)}).results.map(r=>[r.id,r.snippet]));
   return {q:f.q,total:hits.total,tickets:page.map(({r,t})=>({...structuredClone(summarized?t:summary(t)),snippet:snippets.get(t.id),score:r.score}))};
@@ -256,7 +268,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  const recordOf=(coll,data,id)=>coll==='epics'?epicOf(data,id):ticketOf(data,id);
  function attachTo(coll,id,file,by,{deduplicate=false}={}){
   if(!plain(file)||typeof file.sha256!=='string'||!/^[a-f0-9]{64}$/.test(file.sha256)||!Number.isSafeInteger(file.size)||typeof file.type!=='string')fail('invalid');
-  const name=text(file.name,120);
+  const name=text(file.name,120);id=names.item(id);
   return write((data,now)=>{
    const t=recordOf(coll,data,id);t.attachments=t.attachments||[];
    if(deduplicate&&t.attachments.some(a=>a.sha256===file.sha256))return coll==='epics'?epicOut(t):ticketOut(t);
@@ -270,6 +282,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  // Returns the record and whether any ticket or epic still references the removed file.
  function detachFrom(coll,input,by){
   if(!writeInput(input,['id','attachment'])||typeof input.attachment!=='string')fail('invalid');
+  input=current(input);
   return write((data,now)=>{
    const t=recordOf(coll,data,input.id),list=t.attachments||[],a=list.find(x=>x.id===input.attachment)||fail('not-found');
    t.attachments=list.filter(x=>x!==a);pushHistory(t,{at:now,by,field:'attachment',from:a.name,to:null});t.updatedAt=now;
@@ -298,18 +311,29 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   if('epic'in input)out.epic=epicFor(data,project,input.epic);
   return out;
  }
+ // For the hybrid search, which indexes the former ids of a ticket beside its fields.
+ async function searchSnapshot(){
+  const revision=searchRevision; // Taken first: a write during the reads leaves a snapshot that is known to be old.
+  const [tickets,projects]=await Promise.all([store.list('tickets'),store.list('projects')]);
+  const renamed=new Map(projects.filter(p=>p.formerKeys?.length).map(p=>[p.id,p]));
+  const formerIds=t=>renamed.get(t.project).formerKeys.map(key=>key+t.id.slice(t.id.lastIndexOf('-')));
+  return {revision,tickets:renamed.size?tickets.map(t=>renamed.has(t.project)?{...t,formerIds:formerIds(t)}:t):tickets};
+ }
  async function referenceSummaries(){await store.version();return refSummaryQuery.all();}
  async function epicSummaries(){await store.version();return epicSummaryQuery.all();}
+ // Texts keep the ids they were written with, so a mention may carry any id the target had.
  async function findMentionUsages(kind,id){
-  const keys=(await projects()).map(p=>p.key),hits=[];
+  id=names.reference(kind,id);
+  const keys=(await projects()).flatMap(p=>[p.key,...(p.formerKeys??[])]),forms=[id,...names.former(kind,id)],hits=[],seen=new Set();
   // A token (including a legacy ticket link) always contains its literal ID. Preselect candidate documents in SQLite.
-  for(const row of mentionCandidatesQuery.iterate(id)){
+  for(const row of forms.flatMap(form=>mentionCandidatesQuery.all(form))){
    const tk=JSON.parse(row.doc),epic=row.coll==='epics';
+   if(seen.has(tk.id))continue;seen.add(tk.id);
    const attachmentNames=[...(tk.attachments??[]).map(a=>a.name),...(tk.history??[]).filter(h=>h.field==='attachment'&&h.to===null).map(h=>h.from)];
    const texts=[[tk.description,'description',tk.updatedAt],...(epic?[[tk.spec,'spec',tk.updatedAt]]:[]),...tk.comments.map(c=>[c.text,'comment/'+c.id,c.at])];
    for(const [text,field,updatedAt] of texts){
-    if(typeof text!=='string'||!text.includes(id))continue;
-    const hit=markdownReferences(text,{keys,attachmentNames}).find(r=>r.kind===kind&&r.id===id);
+    if(typeof text!=='string'||!forms.some(form=>text.includes(form)))continue;
+    const hit=markdownReferences(text,{keys,attachmentNames}).find(r=>r.kind===kind&&forms.includes(r.id));
     if(hit)hits.push({source:{kind:epic?'epic':'ticket',id:tk.id,label:tk.title,project:tk.project,href:epic?referenceHref('epic',tk.id)??'#epics/'+tk.id:referenceHref('ticket',tk.id)},field,updatedAt,excerpt:hit.excerpt});
    }
   }
@@ -329,6 +353,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   return (project,previous=[])=>validate(project,previous.flatMap(v=>typeof v==='string'?markdownReferences(v):[]));
  }
  async function create(input,by){
+  input=current(input);
   if(!writeInput(input,['project',...TICKET_FIELDS])||typeof input.project!=='string'||!('title'in input))fail('invalid');
   const description='description'in input?text(input.description,12000,{empty:true}):undefined;
   const validate=await guardText(description);
@@ -344,6 +369,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   },{projects:null,releases:null,tickets:[],epics:typeof input.epic==='string'?[input.epic]:[]});
  }
  async function update(input,by){
+  input=current(input);
   if(!writeInput(input,['id','rev',...TICKET_FIELDS])||!validRev(input.rev)||!TICKET_FIELDS.some(k=>k in input))fail('invalid');
   const description='description'in input?text(input.description,12000,{empty:true}):undefined;
   const validate=await guardText(description);
@@ -360,6 +386,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   },{releases:null,tickets:typeof input.id==='string'?[input.id]:[],epics:typeof input.epic==='string'?[input.epic]:[]});
  }
  async function comment(input,by){
+  input=current(input);
   if(!writeInput(input,['id','text'])||!('text'in input))fail('invalid');
   const body=text(input.text,8000),validate=await guardText(body);
   return write((data,now)=>{
@@ -398,7 +425,8 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   if(input.rev!==undefined&&!validRev(input.rev))fail('invalid');
   if(input.createWiki!==undefined&&typeof input.createWiki!=='boolean')fail('invalid');
   if(input.projectVersion!==undefined&&!PROJECT_VERSIONS.includes(input.projectVersion))fail('invalid');
-  return {id:input.id,key:input.key,hasKey:'key'in input,rev:input.rev,projectVersion:input.projectVersion,createWiki:input.createWiki===true,
+  // Without rev the id is one to create, taken as it is (a former id is refused below); with rev it names a project.
+  return {id:input.rev===undefined?input.id:names.project(input.id),key:input.key,hasKey:'key'in input,rev:input.rev,projectVersion:input.projectVersion,createWiki:input.createWiki===true,
    name:'name'in input?text(input.name,80):undefined,description:'description'in input?text(input.description,500,{empty:true}):undefined,
    type:'type'in input?nullable(input.type,v=>oneOf(v,PROJECT_TYPES)):undefined,labels:'labels'in input?labels(input.labels):undefined,
    settings:'settings'in input?settingsPatch(input.settings):{}};
@@ -409,7 +437,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   const old=data.projects.find(p=>p.id===prep.id);
   if(old){
    if(prep.rev!==old.rev)fail('conflict');
-   if(prep.hasKey&&prep.key!==old.key||prep.createWiki||prep.projectVersion!==undefined&&prep.projectVersion!==projectVersionOf(old))fail('invalid');
+   if(prep.hasKey&&names.key(prep.key)!==old.key||prep.createWiki||prep.projectVersion!==undefined&&prep.projectVersion!==projectVersionOf(old))fail('invalid');
    const previous={name:old.name};
    if(prep.name!==undefined)old.name=prep.name;if(prep.description!==undefined)old.description=prep.description;if(prep.type!==undefined)old.type=prep.type;
    if(prep.labels!==undefined)old.labels=prep.labels;else if(!Array.isArray(old.labels))old.labels=[];
@@ -419,7 +447,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   }
   if(prep.rev!==undefined)fail('not-found');
   if(typeof prep.key!=='string'||!PROJECT_KEY.test(prep.key)||prep.name===undefined||prep.projectVersion===1)fail('invalid');
-  if(data.projects.some(p=>p.key===prep.key))fail('conflict');
+  if(data.projects.some(p=>p.key===prep.key)||names.reservedId(prep.id)||names.reservedKey(prep.key))fail('conflict');
   if(data.projects.length>=LIMITS.projects)fail('limit');
   const {next=1,nextEpic=1}=data.retiredKeys?.[prep.key]??{};
   if(data.retiredKeys)delete data.retiredKeys[prep.key];
@@ -427,7 +455,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
    createdAt:now,createdBy:by,updatedAt:now,rev:1,next,nextEpic,projectVersion:2};
   data.projects.push(p);return {project:publicProject(p),created:true,previous:null,createWiki:prep.createWiki};
  }
- // Create a project (no rev; id and key are permanent) or change its name/description/type/labels/settings (rev
+ // Create a project (no rev; only a rename changes the id and key later) or change its name/description/type/labels/settings (rev
  // required). settings is partial: the fields it names replace the project's, the others stay as they are.
  async function saveProject(input,by){
   const prep=prepareProject(input);if(prep.createWiki)fail('invalid');
@@ -481,6 +509,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  }
  const EPIC_FILTERS=['project','status','priority','release','assignee','label','limit'];
  async function listEpics(filter={}){
+  filter=current(filter);
   if(!onlyKeys(filter,EPIC_FILTERS))fail('invalid');
   const f=Object.fromEntries(Object.entries(filter).filter(([,v])=>v!==undefined&&v!==''));
   for(const [k,v] of Object.entries(f))if(typeof v!=='string'&&(k!=='limit'||typeof v!=='number'))fail('invalid');
@@ -499,9 +528,10 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  }
  async function getEpic(id){
   if(typeof id!=='string'||!EPIC_ID.test(id))fail('not-found');
-  const e=await store.get('epics',id);if(!e)fail('not-found');return epicOut(e,progressOf(id));
+  const e=await store.get('epics',names.item(id));if(!e)fail('not-found');return epicOut(e,progressOf(e.id));
  }
  async function createEpic(input,by){
+  input=current(input);
   if(!epicInput(input,['project',...EPIC_FIELDS])||typeof input.project!=='string'||!PROJECT_ID.test(input.project)||!('title'in input))fail('invalid');
   const f0=epicFields({...input,release:null},null,{releases:[]}),validate=await guardTexts([f0.description,f0.spec]);
   return write((data,now,count)=>{
@@ -510,6 +540,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   },{projects:[input.project],releases:input.project+'/',epics:[]});
  }
  async function updateEpic(input,by){
+  input=current(input);
   if(!epicInput(input,['id','rev',...EPIC_FIELDS])||!validRev(input.rev)||typeof input.id!=='string'||!EPIC_ID.test(input.id)||!EPIC_FIELDS.some(k=>k in input))fail('invalid');
   const f0=epicFields({...input,release:null},null,{releases:[]}),validate=await guardTexts([f0.description,f0.spec]);
   const result=await write((data,now)=>{
@@ -526,6 +557,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   return epicOut(result,progressOf(result.id));
  }
  async function commentEpic(input,by){
+  input=current(input);
   if(!writeInput(input,['id','text'])||!('text'in input))fail('invalid');
   const body=text(input.text,8000),validate=await guardText(body);
   const result=await write((data,now)=>{
@@ -539,6 +571,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  // Deletes an epic (rev-checked). Its tickets stay and lose the link; files no other record names are returned in
  // unused, for the caller to remove once this durable commit is done.
  async function deleteEpic(input,by){
+  input=current(input);
   if(!writeInput(input,['id','rev'])||typeof input.id!=='string'||!EPIC_ID.test(input.id)||!validRev(input.rev))fail('invalid');
   return write((data,now)=>{
    const e=epicOf(data,input.id);
@@ -553,7 +586,8 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
  async function assignEpic(id,input,by){
   if(typeof id!=='string'||!EPIC_ID.test(id))fail('not-found');
   if(!writeInput(input,['tickets'])||!Array.isArray(input.tickets)||!input.tickets.length||input.tickets.length>LIMITS.assign)fail('invalid');
-  const items=input.tickets.map(x=>onlyKeys(x,['id','rev'])&&typeof x.id==='string'&&TICKET_ID.test(x.id)&&validRev(x.rev)?{id:x.id,rev:x.rev}:fail('invalid'));
+  id=names.item(id);
+  const items=input.tickets.map(x=>onlyKeys(x,['id','rev'])&&typeof x.id==='string'&&TICKET_ID.test(x.id)&&validRev(x.rev)?{id:names.item(x.id),rev:x.rev}:fail('invalid'));
   if(new Set(items.map(x=>x.id)).size!==items.length)fail('invalid');
   return write((data,now)=>{
    const e=epicOf(data,id),changed=assignTickets(data,e,items,by,now);
@@ -581,8 +615,8 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
    if(!epicInput(x,['title','description','spec','ticketIds','tickets'])||!('title'in x)||'ticketIds'in x&&'tickets'in x)fail('invalid');
    const {ticketIds,tickets,...f}=x;
    const items=tickets===undefined
-    ?ticketIds===undefined?[]:Array.isArray(ticketIds)?ticketIds.map(id=>({id})):fail('invalid')
-    :Array.isArray(tickets)?tickets:fail('invalid');
+    ?ticketIds===undefined?[]:Array.isArray(ticketIds)?ticketIds.map(id=>({id:names.item(id)})):fail('invalid')
+    :Array.isArray(tickets)?tickets.map(current):fail('invalid');
    for(const item of items){
     if(!onlyKeys(item,['id','rev'])||typeof item.id!=='string'||!TICKET_ID.test(item.id)||
      tickets!==undefined&&!validRev(item.rev)||seen.has(item.id))fail('invalid');
@@ -592,7 +626,7 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   });
   if(seen.size>LIMITS.assign)fail('invalid');
   const validate=await guardTexts(plan.flatMap(x=>[x.fields.description,x.fields.spec]));
-  return {id:input.id,rev:input.rev,type,labels:labelList,settings,renameWikiHome:input.renameWikiHome===true,plan,validate};
+  return {id:names.project(input.id),rev:input.rev,type,labels:labelList,settings,renameWikiHome:input.renameWikiHome===true,plan,validate};
  }
  // Applies a prepared upgrade (data: the project, its tickets and epics). projectVersion moves 1 → 2 once.
  function upgrade(data,prepared,by,now,count){
@@ -639,16 +673,48 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   const id=typeof project==='string'?project:project?.id;
   const p=data.projects.find(x=>x.id===id)||fail('not-found');
   const mine=x=>x.project===p.id,epics=data.epics.filter(mine),tickets=data.tickets.filter(mine),releases=data.releases.filter(mine);
-  // A detached document may still link to this key's old ticket or epic IDs.
+  // A detached document may still link to old ticket or epic IDs, of this key and of those the project had before.
   if(p.next>1||p.nextEpic>1){
    data.retiredKeys??={};
-   data.retiredKeys[p.key]={next:p.next??1,nextEpic:p.nextEpic??1};
+   for(const key of [p.key,...(p.formerKeys??[])])data.retiredKeys[key]={next:p.next??1,nextEpic:p.nextEpic??1};
   }
   data.projects=data.projects.filter(x=>x!==p);data.epics=data.epics.filter(x=>!mine(x));data.tickets=data.tickets.filter(x=>!mine(x));data.releases=data.releases.filter(x=>!mine(x));
   const shas=[...new Set([...epics,...tickets].flatMap(x=>(x.attachments||[]).map(a=>a.sha256)))];
   return {project:publicProject(p),counts:{epics:epics.length,tickets:tickets.length,releases:releases.length},
    epicIds:epics.map(e=>e.id),ticketIds:tickets.map(t=>t.id),files:shas,
    async cleanup(){const removed=[];if(!blobs)return removed;for(const sha of shas)if(await blobs.remove(sha,fileInUse))removed.push(sha);return removed;}};
+ }
+ // The project's own rows under a new id and key (server/project-lifecycle.mjs → rename). change = {id, key},
+ // each {from, to}; moved is its mapping (former-names.mjs); rewrite changes rows of this store in place. Records
+ // keep rev and updatedAt: their content stays, and a client holding a rev can still save. Texts stay as written.
+ function readdress(data,change,moved,rewrite,now){
+  const {id,key}=change,renamed=id.from!==id.to,rekeyed=key.from!==key.to;
+  // The project goes first: the search entries of its tickets and epics list the former keys.
+  rewrite('projects',{id:id.from},p=>{
+   if(renamed)p.formerIds=formerAfter(p.formerIds,id);
+   if(rekeyed)p.formerKeys=formerAfter(p.formerKeys,key);
+   Object.assign(p,{id:id.to,key:key.to,updatedAt:now,rev:p.rev+1});
+   return p.id;
+  });
+  const record=x=>{
+   x.id=moved.item(x.id);x.project=id.to;
+   if(x.epic)x.epic=moved.item(x.epic);
+   for(const h of x.history??[])if(h.field==='epic')Object.assign(h,{from:moved.item(h.from),to:moved.item(h.to)});
+   return x.id;
+  };
+  const prefix=key.from+'-',counts={epics:0,tickets:0,releases:0};
+  if(renamed||rekeyed)for(const coll of ['epics','tickets'])counts[coll]=rewrite(coll,{prefix},record);
+  if(renamed)counts.releases=rewrite('releases',{prefix:id.from+'/'},x=>{x.project=id.to;return x.project+'/'+x.version;});
+  data.revision++;data.updatedAt=now;
+  return counts;
+ }
+ // Why a project may not take a key: null, or the reason a rename reports.
+ function keyBlocker(data,project,key){
+  if(data.projects.some(p=>p!==project&&p.key===key))return 'in-use';
+  const holder=names.keyHolder(key);
+  if(holder&&holder!==project.id)return 'reserved';
+  // Links to a deleted project's tickets may live on; under this key they would open other tickets.
+  return Object.hasOwn(data.retiredKeys??{},key)?'retired':null;
  }
  // Standalone upgrade with the tracker alone (no wiki rename): the same steps in one transaction of this store.
  async function upgradeProject(input,by){
@@ -663,9 +729,9 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   save:(data,input,by,now)=>stamped(data,now,applyProject(data,prepareProject(input),by,now)),
   upgrade:(data,prepared,by,now,count)=>stamped(data,now,upgrade(data,prepared,by,now,count)),
   remove:(data,project,by,now)=>stamped(data,now,remove(data,project,by,now)),
-  prepareProject,prepareUpgrade,footprint,notify,fileInUse};
+  prepareProject,prepareUpgrade,footprint,readdress,keyBlocker,publicProject,notify,fileInUse};
 
- return {version:store.version,searchSnapshot:async()=>({revision:searchRevision,tickets:await store.list('tickets')}),searchRevision:()=>searchRevision,onSearchChange:fn=>{searchListeners.add(fn);return ()=>searchListeners.delete(fn);},validateSearchFilters:filter=>ticketFilter(filter),
+ return {version:store.version,names,searchFirst,searchSnapshot,searchRevision:()=>searchRevision,onSearchChange:fn=>{searchListeners.add(fn);return ()=>searchListeners.delete(fn);},validateSearchFilters:filter=>ticketFilter(current(filter)),
   list,projects,get,search,people,create,update,comment,saveRelease,saveProject,upgradeProject,attach,detach,attachment,fileInUse,
   listEpics,getEpic,createEpic,updateEpic,commentEpic,deleteEpic,assignEpic,attachEpic,detachEpic,epicAttachment,
   referenceSummaries,epicSummaries,findMentionUsages,hasProjectSync,ticketProjectSync,epicProjectSync,lifecycle};

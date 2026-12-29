@@ -12,6 +12,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {TICKET_ID} from './tickets-store.mjs';
 import {openDb} from './db.mjs';
+import {createFormerNames} from './former-names.mjs';
 
 export const REVIEW_KINDS=Object.freeze(['html','image','model','video','audio']);
 export const DECISIONS=Object.freeze(['pending','accept','revise','reject']);
@@ -125,6 +126,8 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
   valid:d=>d?.schema===1&&Array.isArray(d.sets)&&plain(d.blobs),
   split:({sets,blobs,...meta})=>({meta,colls:{sets:sets.map(x=>[x.id,x]),blobs:Object.entries(blobs)}}),
   join:(meta,c)=>({...meta,sets:(c.sets||[]).map(([,x])=>x),blobs:Object.fromEntries(c.blobs||[])})});
+ // A project or ticket may be named as it was before a rename.
+ const names=createFormerNames(db),current=input=>names.current(input,{project:'project',ticket:'item'});
  const unindexSet=db.db.prepare("DELETE FROM search WHERE kind='review' AND id=?");
  const read=()=>store.read({forWrite:false});
  const setOf=(data,id)=>(typeof id==='string'&&REVIEW_ID.test(id)&&data.sets.find(s=>s.id===id))||fail('not-found');
@@ -211,7 +214,7 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
  // Validation ---------------------------------------------------------------------------------------
  function ticketLinks(ids){
   if(!Array.isArray(ids)||ids.length>LIMITS.tickets||ids.some(id=>typeof id!=='string'||!TICKET_ID.test(id)))fail('invalid');
-  return [...new Set(ids)];
+  return [...new Set(ids.map(names.item))];
  }
  async function projectsAndTickets(project,ids){
   const projects=typeof tickets?.projects==='function'?await tickets.projects():(await tickets.list({limit:1})).projects;
@@ -310,6 +313,7 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
  // authors: true adds `authors` = {created, changes} over the listed sets (server/provenance.mjs).
  async function list(filter={},{authors=false}={}){
   if(!onlyKeys(filter,FILTERS))fail('invalid');
+  filter=current(filter);
   const detached=parseDetachedFilter(filter.detached);
   const f=Object.fromEntries(Object.entries(filter).filter(([k,v])=>k!=='detached'&&v!==undefined&&v!==''));
   if(Object.values(f).some(v=>typeof v!=='string'))fail('invalid');
@@ -333,6 +337,7 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
  // Write side ---------------------------------------------------------------------------------------
  async function publish(input,by){
   if(!onlyKeys(input,['project','set','title','description','tickets','notes','addresses','items']))fail('invalid');
+  input=current(input);
   const {items,inline,checks}=itemsOf(input.items);
   const ticketIds='tickets'in input?ticketLinks(input.tickets):null;
   const addresses='addresses'in input?(Array.isArray(input.addresses)&&input.addresses.length<=LIMITS.addresses&&input.addresses.every(a=>typeof a==='string'&&a.length<=64)?[...new Set(input.addresses)]:fail('invalid')):[];
@@ -445,8 +450,8 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
   if('status'in input&&!['open','archived'].includes(input.status))fail('invalid');const title='title'in input?text(input.title,160):null;
   const ids='tickets'in input?ticketLinks(input.tickets):null;
   if(ids!==null){
-   const current=typeof input.id==='string'&&REVIEW_ID.test(input.id)?await store.get('sets',input.id):null;
-   if(current&&current.project!==null)await projectsAndTickets(current.project,ids);
+   const existing=typeof input.id==='string'&&REVIEW_ID.test(input.id)?await store.get('sets',input.id):null;
+   if(existing&&existing.project!==null)await projectsAndTickets(existing.project,ids);
   }
   return store.change({sets:typeof input.id==='string'?[input.id]:[]},data=>{
    const now=new Date().toISOString();
@@ -471,11 +476,12 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
  }
  async function reassignSet(input){
   if(!onlyKeys(input,['id','rev','project'])||typeof input.id!=='string'||!REVIEW_ID.test(input.id)||!Number.isSafeInteger(input.rev)||input.rev<1||typeof input.project!=='string'||!PROJECT.test(input.project))fail('invalid');
+  input=current(input);
   await projectsAndTickets(input.project,[]);
-  const current=await store.get('sets',input.id);
+  const existing=await store.get('sets',input.id);
   const preCheckedTickets=new Set();
-  if(current&&typeof tickets?.ticketProjectSync!=='function'){
-   for(const tid of current.tickets||[]){
+  if(existing&&typeof tickets?.ticketProjectSync!=='function'){
+   for(const tid of existing.tickets||[]){
     try{const t=await tickets.get(tid);if(t.project===input.project)preCheckedTickets.add(tid);}catch{}
    }
   }
@@ -505,6 +511,17 @@ export function createReviewStore(root,{tickets,db=openDb(path.join(root,'hub.db
   store,
   select(_projectId,action){
    return action==='detach'?{sets:null}:{sets:null,blobs:null};
+  },
+  // The project and ticket links of its sets under the new names of a rename; revisions and texts stay.
+  readdress(data,{id:project},moved,rewrite,at=new Date().toISOString()){
+   const reviewSets=rewrite('sets',{containing:moved.traces},s=>{
+    const tickets=s.tickets.map(moved.item);
+    if(s.project!==project.from&&tickets.every((id,i)=>id===s.tickets[i]))return null;
+    if(s.project===project.from)s.project=project.to;
+    s.tickets=tickets;return s.id;
+   });
+   if(reviewSets)data.updatedAt=at;
+   return {reviewSets};
   },
   removeProject(data,project,deleteReviews,by,at=new Date().toISOString()){
    const id=typeof project==='string'?project:project?.id;

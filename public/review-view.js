@@ -23,6 +23,7 @@ import {onSessionReset,authGuard} from './session-cache.js';
 import {timeZone} from './site.js';
 import {t,tp,locale} from './i18n.js';
 import {pageHeader,emptyState,provenanceBadge,banner} from './ui.js';
+import {correctAddress,projectNamed} from './project-names.js';
 
 // Label lists are functions: t() has to run when the page is drawn, in the language active then.
 const KINDS=()=>({html:t('Mockupy'),image:t('Obrázky a rendery'),video:t('Videa'),audio:t('Audio'),model:t('3D modely')});
@@ -165,13 +166,15 @@ async function listPage(wrap,{canWrite,project,epoch,me}){
   project?null:api('/api/review?detached=true&status=all').catch(()=>({sets:[]})),
  ]);
  if(epoch!==sessionEpoch||!wrap.isConnected)return;
+ // A link from before the project was renamed: the server answered for it; show it under the current id.
+ if(project){const now=projectNamed(meta.projects,project)?.id??project;correctAddress('#review/'+project,'#review/'+now);project=now;}
  const hasDetached=Boolean(detachedProbe?.sets?.length)||data.sets.some(s=>s.project===null);
  if(!project&&filters.project===DETACHED_FILTER&&!hasDetached)filters.project='';
  // An empty tab is not an empty hub: only when no set exists at all does the page explain how to publish one.
  let any=data.sets.length>0||filters.status==='all'||hasDetached;
  if(!data.sets.length&&filters.status!=='all'&&!any){try{any=(await api('/api/review?'+query('all'))).sets.length>0;}catch{any=true;}if(epoch!==sessionEpoch||!wrap.isConnected)return;}
  const projects=new Map(meta.projects.map(p=>[p.id,p])),redraw=()=>listPage(wrap,{canWrite,project,epoch,me}).catch(e=>fail(msg,e)),msg=status(),kinds=KINDS();
- const activeProject=selectedProject&&selectedProject!==DETACHED_FILTER?selectedProject:'';
+ const activeProject=project||(selectedProject&&selectedProject!==DETACHED_FILTER?selectedProject:'');
  const offerReview=selectedProject===DETACHED_FILTER?false:activeProject?projects.get(activeProject)?.settings?.reviews!==false:!meta.projects.length||meta.projects.some(p=>p.settings?.reviews!==false);
  const request=!offerReview?null:canWrite?el('button',{type:'button',class:'acc-btn primary',onclick:()=>reviewDialog({project:activeProject,createTicket:me?.scopes?.includes('tickets:write')?selected=>import('./tracker-view.js').then(m=>m.createReviewTicket(selected,me)):null})},'Create review · agent instructions'):el('span',{class:'sec-dim'},'Publishing and ticket linking require review write access.');
  const ticketFilter=el('input',{value:filters.ticket,placeholder:'Ticket ID or unlinked','aria-label':'Filter reviews by ticket ID or unlinked',onchange:e=>{filters.ticket=e.target.value.trim();redraw();}});

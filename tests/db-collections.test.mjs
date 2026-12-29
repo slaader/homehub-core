@@ -74,3 +74,26 @@ test('changeCollections makes a collection ready before it begins',async t=>{
  assert.equal(n,0);
  assert.equal((await fresh.get('items','A-9')).title,'new');
 });
+
+test('rewrite gives rows new ids where they are, moves their search entries and only counts when read-only',async t=>{
+ const db=await setup(t),a=store(db,'alpha');
+ await a.change({items:[],others:[]},d=>{
+  d.items.push({id:'A-1',title:'apple'},{id:'B-1',title:'banana'},{id:'A-2',title:'apricot'});d.others.push({id:'A-9',note:'A-1'});
+ });
+ const version=await a.version();
+ const move=(options={})=>db.changeCollections([{store:a,selection:{}}],(_data,_counts,[rewrite])=>[
+  rewrite('items',{prefix:'A-'},x=>x.id==='A-2'&&options.leave?null:(x.id=x.id.replace('A','C'))),
+  rewrite('others',{containing:['"A-1"','"none"']},x=>{x.note='C-1';return x.id;}),
+  rewrite('others',{containing:[]},()=>assert.fail('nothing to look for')),
+  rewrite('items',{id:'missing'},()=>assert.fail('no such row')),
+ ],options);
+ assert.deepEqual(await move({readOnly:true}),[2,1,0,0]);
+ assert.equal(await a.version(),version);
+ assert.deepEqual((await a.list('items')).map(x=>x.id),['A-1','B-1','A-2']);
+ assert.deepEqual(await move({leave:true}),[1,1,0,0]);
+ assert.notEqual(await a.version(),version,'caches keyed by the version let go');
+ assert.deepEqual((await a.list('items')).map(x=>x.id),['C-1','B-1','A-2'],'the order of the rows stays');
+ assert.equal((await a.get('others','A-9')).note,'C-1');
+ assert.deepEqual(db.search({q:'apple'}).results.map(r=>r.id),['C-1']);
+ assert.equal(db.searchStats().ticket,3,'one entry per row');
+});

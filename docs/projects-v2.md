@@ -8,7 +8,7 @@ Related documents: [project-settings.md](project-settings.md), [wiki.md](wiki.md
 
 ### Data model
 
-Every project row in `hub.db` (`kind='tickets'`, `coll='projects'`) keeps its permanent `id` and `key`, revision counter `rev`, and `settings` ([project-settings.md](project-settings.md)), and gains:
+Every project row in `hub.db` (`kind='tickets'`, `coll='projects'`) keeps its `id` and `key` (only [a rename](#changing-the-id-key-and-wiki-address) changes them), revision counter `rev`, and `settings` ([project-settings.md](project-settings.md)), and gains:
 
 | Field | Values | Default (new project) | Notes |
 |---|---|---|---|
@@ -16,6 +16,7 @@ Every project row in `hub.db` (`kind='tickets'`, `coll='projects'`) keeps its pe
 | `labels` | array of up to 10 lowercase tags (`/^[a-z0-9][a-z0-9-]{0,29}$/`) | `[]` | Same tag grammar as tickets. Shown on project cards and project headers; editable in Project Settings → General. |
 | `projectVersion` | `1`, `2` | `2` | Dedicated migration state (not a user tag). Pre-upgrade projects start at `1` and move to `2` once confirmed in the Upgrade Wizard. |
 | `nextEpic` | positive integer (internal) | `1` | Per-project epic sequence counter; never exposed outside the server. |
+| `formerIds`, `formerKeys` | arrays of names | absent | The ids and keys the project had before a rename, oldest first. |
 
 ### Projects overview (`#projects`)
 
@@ -26,7 +27,7 @@ Every project row in `hub.db` (`kind='tickets'`, `coll='projects'`) keeps its pe
 
 ### New Project dialog
 
-- Fields: **Name** (required, 1–80 chars), **ID** and **Key** (auto-proposed from Name, editable before save, permanent after save), **Description** (0–500 chars), **Type** (`web`, `app`, `game`, `other`, or none), **Labels**, and two opt-in checkboxes:
+- Fields: **Name** (required, 1–80 chars), **ID** and **Key** (auto-proposed from Name, editable before save; afterwards changed in Project Settings), **Description** (0–500 chars), **Type** (`web`, `app`, `game`, `other`, or none), **Labels**, and two opt-in checkboxes:
   - **Wiki** (unchecked by default in the UI): when checked, creating the project also creates its linked Wiki space and root page titled **`<Project Name> Home`**, and sets `settings.wiki = true`. When unchecked, sets `settings.wiki = false` and creates no wiki.
   - **Review** (unchecked by default in the UI): sets `settings.reviews = true` when checked, `false` when unchecked.
 - **API/MCP semver compatibility**: existing API/MCP callers of `POST /api/tickets/projects` / `project_save` that omit `settings` continue to receive the existing defaults (`PROJECT_SETTINGS`) so no current client breaks. The UI form sends `settings.wiki` and `settings.reviews` explicitly (and triggers wiki creation when requested).
@@ -37,6 +38,29 @@ Every project row in `hub.db` (`kind='tickets'`, `coll='projects'`) keeps its pe
 - If the project has a linked Wiki space, the Wiki space's display name in the sidebar follows the project's new name automatically.
 - If the linked Wiki's root page title still exactly matches `<Old Project Name> Home`, it is updated to `<New Project Name> Home`. A root page that was manually renamed by a user is left untouched.
 
+### Changing the ID, key and Wiki address
+
+**Project Settings → General → Change ID, key or wiki address** changes the project's `id`, its ticket `key` and the
+`id` of its linked Wiki space, any of them alone or all together (HTTP `POST /api/tickets/projects/rename`, MCP
+`project_rename`, `tickets:write`; [API.md](API.md#renaming-a-project)). The dialog first shows what would change, or
+which name cannot be used and why, and then confirms with the project's `rev`.
+
+- **What moves.** Tickets, epics, releases, Wiki pages, files, open uploads and source grants, Review sets, local
+  references and reference notes, with their page ids, numbers, revisions, dates, history, comments and attachments.
+  Typed links (ticket and reference mentions in Wiki pages, a ticket's epic, a set's tickets) point at the new names.
+  Text people wrote, plain links and HTML blocks included, stays as it is.
+- **Old names keep working.** `#projects/<old>`, `#wiki/<old>/<page>`, `#items/<OLD>-<n>`, `#epics/<OLD>-E<n>`,
+  `#review/<old>`, the API routes with an old id or ticket id (files and previews included) and MCP arguments lead to
+  the renamed records; pages then show the current address. An old ticket id in a text stays a link, counts as a use
+  of the ticket and finds it in the search.
+- **Old names stay reserved.** No other project, key or Wiki space can take one. The project itself may go back to a
+  name it had. After several renames every earlier name leads to the current one directly.
+- **All or nothing.** Everything changes in one database transaction, so a crash leaves the project as it was or
+  renamed. A write that was under way with the old name is refused and can be repeated.
+- **Deleting a renamed project** frees its former ids like its current one and retires all its keys with their
+  numbering, so old ticket links never open another project's tickets. A Wiki that is kept also keeps its old
+  addresses, and those ids stay reserved. A key retired by a deletion cannot be chosen in a rename.
+
 ## 2. Epics
 
 ### Data model
@@ -45,8 +69,8 @@ An **Epic** is a first-class entity owned by one project, stored in `hub.db` und
 
 | Field | Type / rules | Notes |
 |---|---|---|
-| `id` | `<KEY>-E<n>` (e.g. `APP-E1`) | Generated from the project's permanent `key` and `nextEpic`. |
-| `project` | `PROJECT_ID` | Owning project; immutable. |
+| `id` | `<KEY>-E<n>` (e.g. `APP-E1`) | Generated from the project's `key` and `nextEpic`; its key part follows a rename. |
+| `project` | `PROJECT_ID` | Owning project; an epic never moves to another one. |
 | `title` | string (1–200 chars) | Required. |
 | `description` | string (0–2,000 chars) | Short summary shown on cards and lists. |
 | `spec` | Markdown string (0–65,536 bytes) | Dedicated plan/specification document describing goal, scope, and approach. Supports `@` mentions and `![file]` attachments; independent of Wiki. |
@@ -98,6 +122,7 @@ Wiki changes from strictly requiring a tracker project to a **Wiki space** model
 | `projectId` | `PROJECT_ID` or `null` | `null` indicates a standalone wiki space. At most one wiki space may link to a given project. |
 | `home` | `PAGE_ID` | Root page ID. |
 | `count`, `createdAt`, `createdBy` | existing metadata | Preserved. |
+| `formerIds` | slugs | Ids the space had before a rename; absent when it had none. |
 
 Existing pages, summaries, assets, uploads, receipts, and import grants remain keyed by `<spaceId>/<itemId>` (`#wiki/<spaceId>[/<pageId>]`), so detaching a project wiki preserves all page IDs, asset references, and URLs without rewriting pages.
 
@@ -194,7 +219,7 @@ Additive routes and MCP tools (final schemas to be mirrored in [API.md](API.md) 
 
 | Area | HTTP routes | MCP tools | Scope |
 |---|---|---|---|
-| Projects | `POST /api/tickets/projects` (extended: `type:'web'`, `labels`, `projectVersion`, optional `createWiki`), `POST /api/tickets/projects/delete` | `project_save` (extended), `project_delete` | `tickets:write` (+ `review:write` / `references:write` per options) |
+| Projects | `POST /api/tickets/projects` (extended: `type:'web'`, `labels`, `projectVersion`, optional `createWiki`), `POST /api/tickets/projects/rename`, `POST /api/tickets/projects/delete` | `project_save` (extended), `project_rename`, `project_delete` | `tickets:write` (+ `review:write` / `references:write` per options) |
 | Epics | `GET /api/tickets/epics`, `GET /api/tickets/epics/<ID>`, `POST /api/tickets/epics/create`, `POST /api/tickets/epics/update`, `POST /api/tickets/epics/comment`, `POST /api/tickets/epics/delete`, `POST /api/tickets/epics/<ID>/assign`, `PUT/GET/POST /api/tickets/epics/<ID>/attachments...` | `epics_list`, `epic_get`, `epic_create`, `epic_update`, `epic_comment`, `epic_delete` | `read` / `tickets:write` |
 | Tickets | `POST /api/tickets`, `POST /api/tickets/update`, `GET /api/tickets` (extended with `epic`) | `tickets_list`, `ticket_create`, `ticket_update` (extended with `epic`) | `read` / `tickets:write` |
 | Wiki spaces | `GET /api/wiki`, `POST /api/wiki/spaces` (create/rename/attach), `POST /api/wiki/spaces/delete` | `wiki_spaces_list`, `wiki_space_create`, `wiki_space_update`, `wiki_space_delete` | `read` / `tickets:write` |

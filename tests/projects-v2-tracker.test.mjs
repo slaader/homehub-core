@@ -50,8 +50,8 @@ test('migration: a literal schema-6 hub.db with wiki schema 4 moves to schema 7 
 
  const db=openDb(file);
  try{
-  assert.equal(DB_SCHEMA,7);assert.equal(WIKI_SCHEMA,5);
-  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version,7);
+  assert.equal(DB_SCHEMA,8);assert.equal(WIKI_SCHEMA,5);
+  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version,DB_SCHEMA);
   const row=(kind,coll,id)=>JSON.parse(db.db.prepare('SELECT doc FROM docs WHERE kind=? AND coll=? AND id=?').get(kind,coll,id).doc);
   assert.deepEqual(row('tickets','projects','example-app'),{...project,labels:[],nextEpic:1,projectVersion:1},'rev, next and settings stay; only the v2 fields are added');
   assert.deepEqual(row('tickets','tickets','APP-4'),ticket,'tickets are not rewritten');
@@ -74,7 +74,7 @@ test('migration: a literal schema-6 hub.db with wiki schema 4 moves to schema 7 
   assert.equal((await tickets.createEpic({project:'example-app',title:'First epic'},'a')).id,'APP-E1');
  }finally{db.close();}
  // Opening again changes nothing.
- const again=openDb(file);try{assert.equal(again.db.prepare('PRAGMA user_version').get().user_version,7);}finally{again.close();}
+ const again=openDb(file);try{assert.equal(again.db.prepare('PRAGMA user_version').get().user_version,DB_SCHEMA);}finally{again.close();}
 });
 
 test('projects: web type, labels and a read-only projectVersion; legacy rows read as version 1',async t=>{

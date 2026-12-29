@@ -84,6 +84,13 @@ export function createWikiNavigation({readIndex=()=>wikiApi('/api/wiki'),readTre
  }
  function observe(id,tree,name,options={}){
   if(!tree.enabled)return;
+  // The page was opened under another name of this wiki, and its address now shows the current one.
+  if(options?.opened&&options.opened===project&&id!==project){
+   if(projectsOpen.delete(project))projectsOpen.add(id);
+   trees.delete(project);
+   projects=projects?.filter(item=>item.id!==project)??null;
+   project=id;route=['#wiki',id,...(page?[page]:[])].join('/');reveal=globalOpen;
+  }
   const previous=trees.get(id)?.tree;
   trees.set(id,{tree});
   const hidden=Boolean(options?.sidebarHidden||tree.sidebarHidden||tree.wikiEnabled===false||tree.projectSettings?.wiki===false);

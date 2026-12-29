@@ -368,3 +368,98 @@ test('v1 -> v2 Upgrade Wizard: walks 4 steps with local refs, renameWikiHome, in
  });
  assert.doesNotMatch(root.textContent,/This project is on v1/,'v1 banner removed after upgrade');
 });
+
+const renamedProject=()=>({...makeProjects()[0],id:'site',key:'SITE',name:'Web Portal',formerIds:['portal'],formerKeys:['WEB'],rev:3});
+
+test('old project, item and epic addresses open the renamed records and the address bar shows the current one',async t=>{
+ t.after(()=>{leaveView();delete globalThis.history;});
+ setPrincipal(admin);
+ const replaced=[];
+ globalThis.history={state:null,replaceState(_state,_title,hash){replaced.push(hash);location.hash=hash;}};
+ const projects=[renamedProject()],item={id:'SITE-1',project:'site',title:'Fix menu',description:'After WEB-2.',type:'task',status:'open',priority:'normal',release:null,assignee:null,labels:[],refs:[],epic:null,
+  reporter:'alice',createdAt:'2026-11-20T10:00:00Z',updatedAt:'2026-11-20T10:00:00Z',closedAt:null,rev:1,comments:[],attachments:[],history:[]};
+ const epic={...item,id:'SITE-E1',title:'Menu epic',spec:'',counts:{open:0,'in-progress':0,done:0,cancelled:0},total:0};
+ globalThis.fetch=async url=>{
+  if(url==='/api/tickets/WEB-1')return Response.json(item);
+  if(url==='/api/tickets/epics/WEB-E1')return Response.json(epic);
+  if(url.startsWith('/api/tickets/epics?'))return Response.json({epics:[]});
+  if(url.startsWith('/api/tickets/people'))return Response.json({people:[]});
+  if(url.startsWith('/api/review?'))return Response.json({sets:[]});
+  if(url.startsWith('/api/wiki/'))return Response.json({enabled:false});
+  if(url.startsWith('/api/tickets?'))return Response.json({projects,releases:[],tickets:[],total:0});
+  throw new Error('Unexpected '+url);
+ };
+ async function open(page,sub,hash=`#${page}/${sub}`){
+  location.hash=hash;
+  const root=trackerView(admin,page,sub);
+  document.body.replaceChildren(root);
+  await flush();
+  return root;
+ }
+ const itemPage=await open('items','WEB-1');
+ assert.equal(location.hash,'#items/SITE-1');
+ assert.match(itemPage.textContent,/Fix menu/);
+ assert.ok(all(itemPage,n=>n.getAttribute?.('href')==='#items/WEB-2').length,'an old id in a text is still a link');
+ assert.match((await open('epics','WEB-E1')).textContent,/Menu epic/);
+ assert.equal(location.hash,'#epics/SITE-E1');
+ assert.match((await open('projects','portal')).textContent,/Web Portal/);
+ assert.equal(location.hash,'#projects/site');
+ const settings=await open('projects','portal','#projects/portal/settings');
+ assert.equal(location.hash,'#projects/site/settings');
+ assert.match(settings.textContent,/Former IDs and keys that still work: portal, WEB/);
+ // A reader who has gone elsewhere keeps the address of the page they are on.
+ const before=replaced.length;
+ location.hash='#items/WEB-1';
+ document.body.replaceChildren(trackerView(admin,'items','WEB-1'));
+ location.hash='#releases';
+ await flush();
+ assert.deepEqual([location.hash,replaced.length],['#releases',before]);
+});
+
+test('project settings rename: the change is checked first, blockers are named, and the checked revision is confirmed',async t=>{
+ t.after(leaveView);
+ setPrincipal(admin);
+ const posts=[],counts={epics:1,tickets:4,releases:0,wikiPages:3,wikiFiles:2,reviewSets:1,localReferences:0,mentions:1};
+ globalThis.fetch=async(url,opts={})=>{
+  if(url.startsWith('/api/tickets?project='))return Response.json({projects:makeProjects(),releases:[],tickets:[],total:0});
+  if(url==='/api/tickets/projects/rename'){
+   const body=JSON.parse(opts.body);posts.push(body);
+   if(!body.dryRun)return Response.json({id:body.newId,key:body.newKey,wikiId:body.newWikiId,rev:3,dryRun:false,changes:{},counts});
+   const changes=Object.fromEntries([['id','newId','portal'],['key','newKey','WEB'],['wikiId','newWikiId','portal']].filter(([,f])=>body[f]).map(([k,f,from])=>[k,{from,to:body[f]}]));
+   const blockers=body.newKey==='LEG'?[{field:'newKey',reason:'in-use'}]:[];
+   return Response.json({id:'portal',key:'WEB',wikiId:'portal',rev:2,dryRun:true,ready:!blockers.length&&Object.keys(changes).length>0,changes,counts,blockers});
+  }
+  throw new Error('Unexpected '+url);
+ };
+ location.hash='#projects/portal/settings';
+ const root=trackerView(admin,'projects','portal');
+ document.body.replaceChildren(root);
+ await flush();
+ fire(button(root,'Change ID, key or wiki address…'),'click');
+ await flush();
+ const dlg=all(document.body,n=>n.tagName==='dialog')[0],form=all(dlg,n=>n.tagName==='form')[0];
+ const type=(name,value)=>{const input=byName(dlg,name);input.value=value;fire(input,'input');};
+ const submit=async()=>{fire(form,'submit');await flush();};
+ await submit();
+ assert.match(dlg.textContent,/Nothing changes/);
+ type('newId','site');
+ assert.equal(byName(dlg,'newWikiId').value,'site','the wiki address follows the id until it is typed by hand');
+ type('newKey','leg');
+ await submit();
+ assert.match(dlg.textContent,/already in use/);
+ type('newKey','site');
+ assert.doesNotMatch(dlg.textContent,/already in use/,'an edit takes the old answer away');
+ await submit();
+ assert.match(dlg.textContent,/ID: portal → site/);assert.match(dlg.textContent,/Wiki address: portal → site/);assert.match(dlg.textContent,/Tickets: 4/);
+ await submit();
+ assert.deepEqual(posts,[{id:'portal',dryRun:true},{id:'portal',newId:'site',newKey:'LEG',newWikiId:'site',dryRun:true},
+  {id:'portal',newId:'site',newKey:'SITE',newWikiId:'site',dryRun:true},{id:'portal',newId:'site',newKey:'SITE',newWikiId:'site',rev:2}]);
+ assert.equal(location.hash,'#projects/site');
+ // A reader is not offered the change.
+ setPrincipal(reader);
+ location.hash='#projects/portal/settings';
+ const readerRoot=trackerView(reader,'projects','portal');
+ document.body.replaceChildren(readerRoot);
+ await flush();
+ assert.equal(button(readerRoot,'Change ID, key or wiki address…'),undefined);
+});

@@ -82,6 +82,12 @@ wiki directories and their metadata under `STATE_DIR`.
   schema 5), preserving page and asset keys. New projects start at version 2. The optional project wizard
   changes project features and their data after database migration. Rolling back to epoch 11 restores the
   pre-update backup.
+- Schema 8 (data epoch 13) adds optional former names: `formerIds` and `formerKeys` on a renamed project row and
+  `formerIds` on a renamed Wiki space row (`server/former-names.mjs`). Opening an older file changes no row. A rename
+  gives the rows that carry the old names new ones in one transaction; files are stored by checksum and stay where
+  they are, and the hybrid search cache is rebuilt from the tickets. Because the former names are part of the rows, a
+  backup and a restore carry them. Older releases would give an old name away, so they refuse the file; going back
+  to epoch 12 needs the pre-update backup.
 
 
 Query by hand (read-only is enough; the server may keep running):

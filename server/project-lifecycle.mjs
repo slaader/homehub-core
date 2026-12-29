@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {exactKeys} from '../public/wiki-doc.js';
-import {PROJECT_ID} from './tickets-store.mjs';
+import {PROJECT_ID,PROJECT_KEY} from './tickets-store.mjs';
+import {renaming} from './former-names.mjs';
 
 const fail=code=>{throw new Error(code);};
 const validId=id=>typeof id==='string'&&PROJECT_ID.test(id);
@@ -47,6 +48,7 @@ function describeDeletion(project,tracker,wiki,review,references,wikiAdapter,ref
 // The core tracker exposes these operations through HTTP and MCP. Each store owns its own
 // mutations. This module checks cross-store preconditions and gives them one commit.
 export function createProjectLifecycle(hub,tickets){
+ const {names}=tickets;
  const tracker=()=>tickets.lifecycle;
  const wiki=()=>hub.state('wiki').wiki.lifecycle;
  const review=()=>hub.state('review').review.lifecycle;
@@ -82,6 +84,7 @@ export function createProjectLifecycle(hub,tickets){
  }
 
  async function deletion(id,run,{readOnly=false,deleteWiki=false,deleteReviews=false}={}){
+  id=names.project(id);
   const a=tracker(),selected=await selectedProject(a,id),w=wiki(),r=review(),f=refs();
   return hub.db.changeCollections([
    {store:a.store,selection:a.selection(selected)},
@@ -140,11 +143,11 @@ export function createProjectLifecycle(hub,tickets){
   const w=wiki();
   const saved=await hub.db.changeCollections([
    {store:a.store,selection:a.selection(selected)},
-   {store:w.store,selection:w.select(input.id,'upgrade')},
+   {store:w.store,selection:w.select(prepared.id,'upgrade')},
   ],([data,wikis],[count])=>{
    const project=checkSelection(data,selected);
    if(project.rev!==prepared.rev)fail('conflict');
-   const at=new Date().toISOString(),space=w.space(wikis,input.id);
+   const at=new Date().toISOString(),space=w.space(wikis,prepared.id);
    if(input.renameWikiHome){
     if(!space)fail('conflict');
     if(!w.renameHome(wikis,space,'Home',project.name+' Home',by,at).renamed)fail('conflict');
@@ -155,5 +158,51 @@ export function createProjectLifecycle(hub,tickets){
   return saved;
  }
 
- return {save,preview,remove,upgrade};
+ // Changes a project's id, ticket key and linked Wiki id, or shows what that would change (dryRun). Every row that
+ // carries one of the names moves in this one transaction, so a process that dies leaves the old project or the
+ // renamed one, never a mix. The names given up stay with the project (server/former-names.mjs). Files are stored
+ // by their checksum and stay where they are; the hybrid search cache is rebuilt from the tickets.
+ const RENAME={newId:PROJECT_ID,newKey:PROJECT_KEY,newWikiId:PROJECT_ID};
+ async function rename(input,principal){
+  requireScope(principal,'tickets:write');
+  if(!exactKeys(input,['id','rev','dryRun',...Object.keys(RENAME)])||!validId(input.id)||!flag(input,'dryRun')||
+   (input.rev===undefined?input.dryRun!==true:!validRev(input.rev)))fail('invalid');
+  for(const [field,pattern] of Object.entries(RENAME))
+   if(input[field]!==undefined&&(typeof input[field]!=='string'||!pattern.test(input[field])))fail('invalid');
+  const dryRun=input.dryRun===true,a=tracker(),w=wiki(),r=review(),f=refs();
+  const result=await hub.db.changeCollections([
+   {store:a.store,selection:{projects:null}},{store:w.store,selection:{wikis:null}},
+   {store:r.store,selection:{}},{store:f.store,selection:{}},
+  ],([trackerData,wikiData,reviewData,refsData],_counts,[inTracker,inWiki,inReview,inRefs])=>{
+   const project=projectAt(trackerData,names.project(input.id));
+   if(input.rev!==undefined&&input.rev!==project.rev)fail('conflict');
+   const space=w.space(wikiData,project.id);
+   if(input.newWikiId!==undefined&&!space)fail('invalid');
+   const change={id:{from:project.id,to:input.newId??project.id},key:{from:project.key,to:input.newKey??project.key},
+    wikiId:space&&{from:space.id,to:input.newWikiId??space.id}};
+   const changes=Object.fromEntries(Object.entries(change).filter(([,pair])=>pair&&pair.from!==pair.to));
+   const blockers=[
+    ['newId',changes.id&&(w.idBlocker(wikiData,space,project,change.id.to)??(trackerData.projects.some(p=>p.id===change.id.to)?'in-use':null))],
+    ['newKey',changes.key&&a.keyBlocker(trackerData,project,change.key.to)],
+    ['newWikiId',changes.wikiId&&(w.idBlocker(wikiData,space,project,change.wikiId.to,{address:true})??
+     (trackerData.projects.some(p=>p!==project&&p.id===change.wikiId.to)?'in-use':null))],
+   ].filter(([,reason])=>reason).map(([field,reason])=>({field,reason}));
+   const some=Object.keys(changes).length>0;
+   if(!dryRun&&!some)fail('invalid');
+   if(!dryRun&&blockers.length)fail('name-taken');
+   const at=new Date().toISOString(),moved=renaming(change);
+   // The same steps count a dry run: in its read-only transaction the rewrites only report how many rows they meet.
+   const counts=!some?null:{...a.readdress(trackerData,change,moved,inTracker,at),...w.readdress(wikiData,change,moved,inWiki,at),
+    ...r.readdress(reviewData,change,moved,inReview,at),...f.readdress(refsData,change,moved,inRefs)};
+   if(dryRun)return {id:project.id,key:project.key,wikiId:space?.id??null,rev:project.rev,dryRun,ready:some&&!blockers.length,changes,counts,blockers};
+   return {id:change.id.to,key:change.key.to,wikiId:change.wikiId?.to??null,rev:project.rev+1,dryRun,changes,counts};
+  },dryRun?{readOnly:true}:{durable:true});
+  if(dryRun)return result;
+  tracker().notify();
+  refs().notify();
+  await wiki().notify();
+  return {...result,project:(await tickets.projects()).find(p=>p.id===result.id)};
+ }
+
+ return {save,preview,remove,upgrade,rename};
 }

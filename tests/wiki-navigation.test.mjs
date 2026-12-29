@@ -159,3 +159,18 @@ test('the wiki index revalidates after its cooldown and keeps a project just dis
  assert.equal(checks,2);
  assert.ok(focusKey(slot,'project:'+library.id));
 });
+
+test('an address from before a rename opens the wiki in the sidebar under its current id',async()=>{
+ const {document}=installDom();
+ Element.prototype.focus=function(){globalThis.document.activeElement=this;};
+ Element.prototype.getBoundingClientRect=()=>({top:0,bottom:20});
+ const nav=createWikiNavigation({readIndex:async()=>({spaces:[app]}),readTree:async()=>tree()});
+ const slot=nav.mount('#wiki/former-app/'+child);
+ document.body.append(slot);
+ await settle();
+ nav.observe(app.id,tree(),app.name,{sidebarHidden:false,opened:'former-app'});
+ await settle();
+ assert.equal(attr(slot,'project:'+app.id,'aria-expanded'),'true');
+ assert.equal(attr(slot,'page:'+app.id+':'+child,'aria-current'),'page');
+ assert.equal(focusKey(slot,'project:former-app'),undefined);
+});
