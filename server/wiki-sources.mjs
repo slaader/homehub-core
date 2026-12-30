@@ -103,6 +103,8 @@ export function createWikiSources(db,wiki,assets,{lfs,review}){
    grant={key:reviewKey(project,set),project,kind,set};
   }else fail('invalid');
   return store.change({grants:[grant.key]},data=>{
+   // A rename or deletion since the lookup above: a grant under the old id would reach nobody.
+   if(wiki.spaceOrProjectSync&&wiki.spaceOrProjectSync(input.project)!==project)fail('not-found');
    data.grants=input.enabled?[grant]:[];
    return {project,kind,enabled:input.enabled,audience};
   });

@@ -4,7 +4,7 @@
 // release carries `rev`; an update must send the rev it read, otherwise it is refused as a conflict (read
 // again, reapply). Comments are append-only and need no rev.
 // Epics (docs/projects-v2.md §2) are one row each too (coll 'epics', id <KEY>-E<n>); a ticket names at most one
-// epic of its own project. Errors are thrown as Error('invalid' | 'not-found' | 'conflict' | 'limit').
+// epic of its own project. Errors are thrown as Error('invalid' | 'not-found' | 'conflict' | 'name-taken' | 'limit').
 import {createMentionGuard} from './references.mjs';
 import {createFormerNames,formerAfter} from './former-names.mjs';
 import {createWikiProjectLookup} from './wiki-store.mjs';
@@ -447,7 +447,8 @@ export function createTicketStore(root,{db=openDb(path.join(root,'hub.db')),seed
   }
   if(prep.rev!==undefined)fail('not-found');
   if(typeof prep.key!=='string'||!PROJECT_KEY.test(prep.key)||prep.name===undefined||prep.projectVersion===1)fail('invalid');
-  if(data.projects.some(p=>p.key===prep.key)||names.reservedId(prep.id)||names.reservedKey(prep.key))fail('conflict');
+  if(data.projects.some(p=>p.key===prep.key))fail('conflict');
+  if(names.reservedId(prep.id)||names.reservedKey(prep.key))fail('name-taken');
   if(data.projects.length>=LIMITS.projects)fail('limit');
   const {next=1,nextEpic=1}=data.retiredKeys?.[prep.key]??{};
   if(data.retiredKeys)delete data.retiredKeys[prep.key];

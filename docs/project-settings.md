@@ -89,7 +89,8 @@ says the project changed, and offers to reload it.
 ### General
 
 - Editable: name (1–80 characters), description (up to 500), type (`app`, `game`, `other`, none).
-- Shown, not editable: the project ID and the ticket key, with a note that they never change.
+- Shown: the project ID and the ticket key, with the former ones after a rename. **Change ID, key or wiki address**
+  opens the checked [rename](projects-v2.md#changing-the-id-key-and-wiki-address); saving the page never changes them.
 
 ### Look and feel
 

@@ -171,7 +171,7 @@ export function createProjectLifecycle(hub,tickets){
    if(input[field]!==undefined&&(typeof input[field]!=='string'||!pattern.test(input[field])))fail('invalid');
   const dryRun=input.dryRun===true,a=tracker(),w=wiki(),r=review(),f=refs();
   const result=await hub.db.changeCollections([
-   {store:a.store,selection:{projects:null}},{store:w.store,selection:{wikis:null}},
+   {store:a.store,selection:{projects:null}},{store:w.store,selection:{wikis:null,grants:null}},
    {store:r.store,selection:{}},{store:f.store,selection:{}},
   ],([trackerData,wikiData,reviewData,refsData],_counts,[inTracker,inWiki,inReview,inRefs])=>{
    const project=projectAt(trackerData,names.project(input.id));

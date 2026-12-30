@@ -3,6 +3,7 @@ const messages={
  invalid:[400,'Neplatný požadavek na wiki.','Invalid wiki request. Check the fields and document format.'],
  'not-found':[404,'Stránka nebo wiki neexistuje.','The page, wiki or attachment does not exist.'],
  conflict:[409,'Stránka se mezitím změnila.','The page changed while you were editing. Read the current revision and reapply your changes.'],
+ 'name-taken':[409,'Tato adresa wiki zůstává vyhrazená projektu nebo wiki, které ji měly dřív.','This wiki id stays reserved as a former name of a project or wiki. Choose another id.'],
  'request-conflict':[409,'ID požadavku už bylo použito s jinými údaji.','That request ID was used with different arguments. Use a new request ID for a different change.'],
  limit:[409,'Obsah překročil limit wiki.','Reduce the document to 256 KiB and 1,000 blocks. Tables allow 100 rows, 20 columns and 2,000 characters per cell. Groups allow 50 attachments.'],
  'page-limit':[409,'Wiki má maximální počet stránek.','This wiki already has the maximum of 500 pages.'],

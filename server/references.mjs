@@ -207,7 +207,9 @@ export function createReferences(hub){
  let cached;
  async function catalog(){
   const stamp=JSON.stringify(await Promise.all([store.version(),tickets.version(),wiki.version()]));
-  if(cached?.stamp!==stamp){
+  // The catalog of this call: a rename or deletion may clear the shared one while the devices are read below.
+  let found=cached;
+  if(found?.stamp!==stamp){
    const [projects,refRows,epicRows,pages,spaceRows]=await Promise.all([
     tickets.projects(),
     tickets.referenceSummaries(),
@@ -231,10 +233,10 @@ export function createReferences(hub){
    const wikiEntries=pages.filter(p=>!spaceMap||spaceMap.has(p.project))
     .map(p=>entry('wiki',p.project+'/'+p.id,p.title,spaceMap?spaceMap.get(p.project):p.project));
    const entries=[...projects.map(p=>entry('project',p.id,p.name)),...trackerEntries,...wikiEntries,...briefQuery.all()];
-   cached={stamp,entries:entries.map(r=>({...r,href:referenceHref(r.kind,r.id),scope:referenceScope(r.project,shared.has(referenceKey(r)))})),
+   found=cached={stamp,entries:entries.map(r=>({...r,href:referenceHref(r.kind,r.id),scope:referenceScope(r.project,shared.has(referenceKey(r)))})),
     isolated:new Set(projects.filter(p=>!p.settings.globalReferences).map(p=>p.id))};
   }
-  return {entries:[...cached.entries,...await machines()],isolated:cached.isolated};
+  return {entries:[...found.entries,...await machines()],isolated:found.isolated};
  }
  async function search(input={},suggest=false){
   input=current(input);

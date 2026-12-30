@@ -328,6 +328,114 @@ test('wiki source grants, open uploads and review provenance follow the rename',
  assert.equal(listed.source.project,'beta');
 });
 
+// One review set of the project other, for source grants to alpha.
+async function foreignSet(f){
+ await f.post(base,{id:'other',key:'OTH',name:'Other'},201);
+ return (await f.post('/api/review/publish',{project:'other',title:'Foreign',items:[{id:'x',title:'X',kind:'html',
+  variants:[{id:'a',media:[{type:'text/html',html:'<p>f</p>'}]}]}]},201)).id;
+}
+const grantKeys=f=>f.db.db.prepare("SELECT id FROM docs WHERE kind='wiki' AND coll='grants' ORDER BY id").all().map(r=>r.id);
+
+test('a grant given to the project and to its wiki becomes one when both get the same id',async t=>{
+ for(const [change,space] of [[{newWikiId:'alpha'},'alpha'],[{newId:'docs'},'docs'],[{newId:'beta',newWikiId:'beta'},'beta'],[{newId:'docs',newWikiId:'alpha'},'alpha']]){
+  const f=await fixture(t),{get,post}=f;
+  const set=await foreignSet(f),only=(await post('/api/review/publish',{project:'other',title:'Second',items:[{id:'x',title:'X',kind:'html',
+   variants:[{id:'a',media:[{type:'text/html',html:'<p>g</p>'}]}]}]},201)).id;
+  await post(base,{id:'alpha',key:'ALPHA',name:'Alpha'},201);
+  // Granted before the project had a wiki, then again to the space it was given.
+  for(const id of [set,only])await post('/api/admin/wiki/sources',{project:'alpha',kind:'review',set:id,enabled:true});
+  await post('/api/wiki/spaces',{id:'docs',name:'Docs',create:true},201);
+  await post('/api/wiki/spaces',{id:'docs',projectId:'alpha'});
+  await post('/api/admin/wiki/sources',{project:'docs',kind:'review',set,enabled:true});
+  const plan=await post(base+'/rename',{id:'alpha',...change,dryRun:true});
+  assert.deepEqual([plan.ready,plan.blockers],[true,[]]);
+  await f.rename('alpha',change);
+  const split=change.newId&&change.newId!==space;
+  assert.deepEqual(grantKeys(f),(split?[`${change.newId}/review/${set}`,`${change.newId}/review/${only}`,`${space}/review/${set}`]:
+   [`${space}/review/${set}`,`${space}/review/${only}`]).sort(),JSON.stringify(change));
+  assert.ok((await get(`/api/wiki/${space}/sources`)).reviewGrants.includes(set));
+ }
+});
+
+test('of two grants for one repository the one the wiki used stays, and a grant of nobody never blocks a rename',async t=>{
+ const f=await fixture(t);
+ await f.post(base,{id:'alpha',key:'ALPHA',name:'Alpha'},201);
+ await f.post('/api/wiki/spaces',{id:'docs',name:'Docs',create:true},201);
+ await f.post('/api/wiki/spaces',{id:'docs',projectId:'alpha'});
+ const {wiki}=f.handler.state('wiki'),grant=(project,downloadOrigin)=>({key:`${project}/lfs/c1/alice/media`,project,kind:'lfs',connection:'c1',repo:'alice/media',identity:'x',downloadOrigin});
+ await wiki.lifecycle.store.change({grants:[]},data=>{
+  data.grants=[grant('alpha','https://project.example.com'),grant('docs','https://space.example.com'),grant('beta','https://nobody.example.com')];
+ });
+ await f.rename('alpha',{newId:'beta',newWikiId:'beta'});
+ const rows=f.db.db.prepare("SELECT id,doc FROM docs WHERE kind='wiki' AND coll='grants'").all();
+ assert.deepEqual(rows.map(r=>[r.id,JSON.parse(r.doc)]),[['beta/lfs/c1/alice/media',grant('beta','https://space.example.com')]]);
+});
+
+test('a grant of a project whose wiki has another id follows the project, and a later owner of the id never gets it',async t=>{
+ const f=await fixture(t),{get,post}=f,set=await foreignSet(f);
+ await post(base,{id:'alpha',key:'ALPHA',name:'Alpha',createWiki:true},201);
+ await f.rename('alpha',{newId:'beta'});
+ await post('/api/admin/wiki/sources',{project:'beta',kind:'review',set,enabled:true});
+ await f.rename('beta',{newId:'gamma'});
+ assert.deepEqual(grantKeys(f),['gamma/review/'+set]);
+ for(const id of ['beta','gamma'])assert.deepEqual((await get(`/api/wiki/${id}/sources`)).reviewGrants,[set],id);
+ const preview=await get(base+'/gamma/delete-preview');
+ await post(base+'/delete',{id:'gamma',rev:preview.rev,confirmation:'ALPHA',snapshot:preview.snapshot,deleteWiki:true});
+ assert.deepEqual(grantKeys(f),[]);
+ await post(base,{id:'beta',key:'NEW',name:'Beta',createWiki:true},201);
+ assert.deepEqual((await get('/api/wiki/beta/sources')).reviewGrants,[]);
+ await post('/api/wiki/assets/import',{project:'beta',source:{kind:'review',set,round:1,item:'x',variant:'a'}},403);
+});
+
+test('a source grant under way while the wiki is renamed is refused, not lost',async t=>{
+ const f=await fixture(t),set=await foreignSet(f),{review}=f.handler.state('review'),{sources}=f.handler.state('wiki');
+ await f.post(base,{id:'alpha',key:'ALPHA',name:'Alpha',createWiki:true},201);
+ // The project keeps its id, so the old wiki id still names something: the project.
+ const reached=Promise.withResolvers(),renamed=Promise.withResolvers(),read=review.get;
+ t.after(()=>{review.get=read;});
+ review.get=async id=>{reached.resolve();await renamed.promise;return read(id);};
+ const input={project:'alpha',kind:'review',set,enabled:true},late=sources.setGrant(input);
+ late.catch(()=>{});
+ await reached.promise;
+ await f.rename('alpha',{newWikiId:'handbook'});
+ renamed.resolve();
+ await assert.rejects(late,/not-found/);
+ assert.deepEqual(grantKeys(f),[]);
+ review.get=read;
+ assert.equal((await sources.setGrant(input)).project,'handbook');
+ assert.deepEqual(grantKeys(f),['handbook/review/'+set]);
+});
+
+test('a reference search under way while a project is renamed still answers',async t=>{
+ const f=await populated(t),references=f.handler.state('references'),{homeDevices}=f.handler.state('home');
+ const reached=Promise.withResolvers(),renamed=Promise.withResolvers(),list=homeDevices.list;
+ t.after(()=>{homeDevices.list=list;});
+ homeDevices.list=async(...args)=>{reached.resolve();await renamed.promise;return list(...args);};
+ const search=references.search({q:'Lantern'});
+ search.catch(()=>{});
+ await reached.promise;
+ await f.rename('alpha',{newId:'beta',newKey:'BETA',newWikiId:'beta'});
+ renamed.resolve();
+ assert.equal((await search).items[0].label,'Lantern marker');
+ assert.equal((await references.search({q:'Lantern'})).items[0].id,'BETA-1');
+});
+
+test('creating something with a former name says that the name is reserved',async t=>{
+ const f=await fixture(t),{post}=f;
+ await post(base,{id:'alpha',key:'ALPHA',name:'Alpha',createWiki:true},201);
+ await f.rename('alpha',{newId:'beta',newKey:'BETA',newWikiId:'beta'});
+ for(const names of [{id:'alpha',key:'FREE'},{id:'free',key:'ALPHA'},{id:'alpha',key:'FREE',createWiki:true}]){
+  assert.match((await post(base,{...names,name:'Taken'},409)).error.message,/vyhrazená/);
+  const refused=await f.call('project_save',{...names,name:'Taken'});
+  assert.equal(refused.isError,true);
+  assert.match(refused.content[0].text,/reserved as a former name/);
+ }
+ const space=await post('/api/wiki/spaces',{id:'alpha',name:'Taken',create:true},409);
+ assert.equal(space.error.reason,'name-taken');
+ assert.match(space.error.message,/vyhrazená/);
+ assert.match((await f.call('wiki_space_create',{id:'alpha',name:'Taken'})).content[0].text,/reserved as a former name/);
+});
+
 test('deleting a renamed project keeps its wiki addresses and retires every key it had',async t=>{
  const f=await populated(t),{get,post}=f;
  await f.rename('alpha',{newId:'beta',newKey:'BETA',newWikiId:'beta'});
@@ -351,7 +459,7 @@ test('a copy of the database restored later keeps the old names, and a restart a
  const tickets=createTicketStore(restored,{db}),wiki=createWikiStore(db,tickets);
  assert.equal((await tickets.get('ALPHA-1')).id,'BETA-1');
  assert.equal((await wiki.get('alpha',f.child.id)).project,'beta');
- await assert.rejects(tickets.saveProject({id:'alpha',key:'FREE',name:'Taken'},'alice'),/conflict/);
+ await assert.rejects(tickets.saveProject({id:'alpha',key:'FREE',name:'Taken'},'alice'),/name-taken/);
 });
 
 test('a write prepared before the rename never brings an old name back',async t=>{

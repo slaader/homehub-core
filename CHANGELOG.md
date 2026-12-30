@@ -18,6 +18,10 @@ until the release gives it its number: a change to the public surface adds its l
   arguments, and stay reserved for the project. Projects list them as `formerIds` and `formerKeys`, wiki spaces as
   `formerIds`; `POST /api/references/resolve` adds `requested` to an item asked for by a former id.
 
+### Fixed
+
+- A reference search, note or share request no longer fails when a project is deleted at the same moment.
+
 ### Data
 
 - Data epoch 13 advances hub.db to schema 8: a renamed project row carries `formerIds` and `formerKeys`, a renamed wiki

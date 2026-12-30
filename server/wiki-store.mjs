@@ -112,6 +112,23 @@ function currentLinks({tickets,refs,...rest},names){
   ...(now?{refs:[...new Map(now.map(ref=>[referenceKey(ref),ref])).values()]}:{})};
 }
 
+// Source grants follow what they were given to: the space with the id they carry or, while no space has it, the
+// project (it has no wiki yet, or one with another id). The two may meet under one id; the grant the space already
+// used then wins over the project's own. A grant left under a name that was free belongs to nobody and goes.
+// data holds every wikis and grants row, as they were before the rename.
+function moveGrants(data,{id:project,wikiId}){
+ const moves=new Map(wikiId?[[wikiId.from,wikiId.to]]:[]);
+ if(!data.wikis.some(space=>spaceKey(space)===project.from))moves.set(project.from,project.to);
+ const free=new Set([project,wikiId].filter(pair=>pair&&pair.from!==pair.to&&!moves.has(pair.to)).map(pair=>pair.to));
+ const grants=new Map();
+ for(const grant of data.grants){
+  if(free.has(grant.project))continue;
+  const to=moves.get(grant.project)??grant.project,key=to+grant.key.slice(grant.project.length);
+  if(!grants.has(key)||grant.project===wikiId?.from)grants.set(key,to===grant.project?grant:{...grant,key,project:to});
+ }
+ data.grants=[...grants.values()];
+}
+
 export function wikiCollection(db){
  const keys={wikis:spaceKey,pages:pageRow,summaries:pageRow,assets:pageRow,uploads:u=>u.id,blobs:b=>b.digest,receipts:r=>r.key,grants:g=>g.key};
  const names=Object.keys(keys);
@@ -282,7 +299,8 @@ function defaultHomeTitle(name){return wikiTitle(`${name} Home`);}
 
 function createSpaceInData(data,{id,name,projectId=null,description='',homeTitle},by,at){
  if(data.wikis.some(w=>spaceKey(w)===id||(projectId!==null&&spaceRecord(w).projectId===projectId)))fail('conflict');
- if(data.pages.some(p=>p.project===id)||data.wikis.some(w=>w.formerIds?.includes(id)))fail('conflict');
+ if(data.pages.some(p=>p.project===id))fail('conflict');
+ if(data.wikis.some(w=>w.formerIds?.includes(id)))fail('name-taken');
  const rootId=pageId();
  const blocks=[{t:'h',level:1,c:plainText(name)}];
  if(description)blocks.push({t:'p',c:plainText(description)});
@@ -348,6 +366,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
  const getAssetRow=db.db.prepare("SELECT doc FROM docs WHERE kind='wiki' AND coll='assets' AND id=?");
  const putAssetRow=db.db.prepare("INSERT INTO docs(kind,coll,id,doc) VALUES('wiki','assets',?,?) ON CONFLICT(kind,coll,id) DO UPDATE SET doc=excluded.doc");
  const hasProjectRow=db.db.prepare("SELECT 1 FROM docs WHERE kind='tickets' AND coll='projects' AND id=?");
+ const hasSpaceRow=db.db.prepare("SELECT 1 FROM docs WHERE kind='wiki' AND coll='wikis' AND id=?");
  const projectExistsSync=id=>tickets?.hasProjectSync?tickets.hasProjectSync(id):Boolean(hasProjectRow.get(id));
  let cached=null;
 
@@ -380,6 +399,11 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   const project=(await allProjects()).find(p=>p.id===id);
   if(!project)fail('not-found');
   return {id:project.id,name:project.name,projectId:project.id};
+ }
+ // The id spaceOrProjectOf answers now, or null, for a check inside a transaction.
+ function spaceOrProjectSync(id){
+  const space=names.space(id),project=names.project(id);
+  return hasSpaceRow.get(space)?space:projectExistsSync(project)?project:null;
  }
 
  async function spaceForProject(projectId){
@@ -501,7 +525,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   if(input.create!==undefined&&typeof input.create!=='boolean')fail('invalid');
   const intent=mode!=='auto'?mode:input.create===true?'create':input.create===false?'update':'auto';
   // Creating needs an unused name; a change may name the space by an id it had.
-  if(intent==='create'&&names.reservedId(input.id))fail('conflict');
+  if(intent==='create'&&names.reservedId(input.id))fail('name-taken');
   input={...input,id:names.space(input.id),...(typeof input.projectId==='string'?{projectId:names.project(input.projectId)}:{})};
   const name=input.name===undefined?undefined:wikiSpaceName(input.name);
   const hasProjectId=Object.hasOwn(input,'projectId');
@@ -514,7 +538,7 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
    const existing=data.wikis.find(w=>spaceKey(w)===input.id);
    if(!existing){
     if(intent==='update')fail('not-found');
-    if(names.reservedId(input.id))fail('conflict');
+    if(names.reservedId(input.id))fail('name-taken');
     if(targetProject){
      if(!projectExistsSync(targetProject.id))fail('not-found');
      if(RESERVED_SPACE_IDS.has(input.id)&&input.id!==targetProject.id)fail('invalid');
@@ -911,18 +935,14 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
     if(asset.source?.kind!=='review'||asset.source.project!==project.from)return null;
     asset.source.project=project.to;return pageRow(asset);
    });
-   // Before a project has a wiki, its source grants are kept under the project's own id.
-   const {from,to}=wikiId??project,prefix=from+'/',rekey=key=>to+key.slice(from.length);
-   if(from!==to){
-    const place=row=>{row.project=to;return pageRow(row);};
-    rewrite('grants',{prefix},grant=>{grant.project=to;return grant.key=rekey(grant.key);});
-    if(wikiId){
-     counts.wikiPages=rewrite('pages',{prefix},place);
-     rewrite('summaries',{prefix},place);
-     counts.wikiFiles=rewrite('assets',{prefix},place);
-     rewrite('receipts',{prefix},receipt=>{receipt.result.project=to;return receipt.key=rekey(receipt.key);});
-     rewrite('uploads',{containing:[`"project":"${from}"`]},upload=>{if(upload.project!==from)return null;upload.project=to;return upload.id;});
-    }
+   moveGrants(data,change);
+   if(wikiId&&wikiId.from!==wikiId.to){
+    const {from,to}=wikiId,prefix=from+'/',place=row=>{row.project=to;return pageRow(row);};
+    counts.wikiPages=rewrite('pages',{prefix},place);
+    rewrite('summaries',{prefix},place);
+    counts.wikiFiles=rewrite('assets',{prefix},place);
+    rewrite('receipts',{prefix},receipt=>{receipt.result.project=to;return receipt.key=to+receipt.key.slice(from.length);});
+    rewrite('uploads',{containing:[`"project":"${from}"`]},upload=>{if(upload.project!==from)return null;upload.project=to;return upload.id;});
    }
    data.revision++;data.updatedAt=at;
    return counts;
@@ -947,5 +967,5 @@ export function createWikiStore(db,tickets,{mentionGuard=null,readDocument=null,
   },
  };
 
- return {names,summaries,version:store.version,projectOf,spaceOf,spaceOrProjectOf,spaceForProject,spaces,index,list,get,withAssets,read,setup,saveSpace,createSpace,updateSpace,deleteSpace,create,update,save,patch,move,attach,backlinks,pruneReceipts,wikiTargetSync,wikiProjectSync,lifecycle};
+ return {names,summaries,version:store.version,projectOf,spaceOf,spaceOrProjectOf,spaceOrProjectSync,spaceForProject,spaces,index,list,get,withAssets,read,setup,saveSpace,createSpace,updateSpace,deleteSpace,create,update,save,patch,move,attach,backlinks,pruneReceipts,wikiTargetSync,wikiProjectSync,lifecycle};
 }

@@ -1000,7 +1000,8 @@ What moves and what stays is described in [projects-v2.md](projects-v2.md#changi
 Afterwards every route, body field, filter and MCP argument that takes a project id, a wiki space id, a ticket or epic
 id, or a wiki page reference also takes the former names; answers carry the current ones. `formerIds` and `formerKeys`
 (oldest first) are on the project in every answer, `formerIds` on the wiki space in `GET /api/wiki`,
-`GET /api/wiki/<id>` and `wiki_spaces_list`. Creating a project or a space with a former name is `409`. The project
+`GET /api/wiki/<id>` and `wiki_spaces_list`. Creating a project or a space with a former name is `409`, and the message
+says the name is reserved (`reason: "name-taken"` for a space). The project
 can be renamed back to a name it had.
 
 ### Project upgrade and deletion

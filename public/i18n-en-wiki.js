@@ -177,6 +177,7 @@ export default {
  "Repozitář (vlastník/název)":"Repository (owner/name)",
  "Povolený původ souborů HTTPS (volitelné)":"Approved HTTPS download origin (optional)",
  "ID sady z jiného projektu":"Set ID from another project",
+ "Tato adresa wiki zůstává vyhrazená projektu nebo wiki, které ji měly dřív.":"This wiki address stays reserved for the project or wiki that had it before.",
  "ID požadavku už bylo použito s jinými údaji.":"That request ID was used with different arguments.",
  "Wiki má maximální počet stránek.":"This wiki already has the maximum number of pages.",
  "Projekt má maximální počet příloh.":"This project already has the maximum number of attachments.",

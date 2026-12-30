@@ -49,6 +49,9 @@ which name cannot be used and why, and then confirms with the project's `rev`.
   references and reference notes, with their page ids, numbers, revisions, dates, history, comments and attachments.
   Typed links (ticket and reference mentions in Wiki pages, a ticket's epic, a set's tickets) point at the new names.
   Text people wrote, plain links and HTML blocks included, stays as it is.
+- **Source grants.** A grant belongs to the Wiki space with the id it was given to or, while no space has that id, to
+  the project. Each kind follows its owner. When a rename brings the project and its Wiki to one id, their grants
+  become the Wiki's; where both had the same source, the Wiki's own grant stays.
 - **Old names keep working.** `#projects/<old>`, `#wiki/<old>/<page>`, `#items/<OLD>-<n>`, `#epics/<OLD>-E<n>`,
   `#review/<old>`, the API routes with an old id or ticket id (files and previews included) and MCP arguments lead to
   the renamed records; pages then show the current address. An old ticket id in a text stays a link, counts as a use
