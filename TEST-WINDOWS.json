@@ -11,8 +11,8 @@
       "budget_seconds": 600,
       "budget_approval": "Owner approved up to ten minutes per full-suite run for the wiki inventory release.",
       "last_run": {
-        "duration_seconds": 139.27,
-        "finished_at": "2026-12-19T19:41:52.323283Z",
+        "duration_seconds": 161,
+        "finished_at": "2026-12-30T00:32:48.956474Z",
         "result": "passed"
       }
     },
